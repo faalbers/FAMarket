@@ -279,3 +279,207 @@ def _share_scale_pass(df: pd.DataFrame, edgar: pd.Series, ni: pd.Series) -> int:
             df.loc[fix, col] = df.loc[fix, col] / 10 ** (3 * k[fix])
         changed += int(fix.sum())
     return changed
+
+# --- Yahoo rows left on the pre-split basis (fix list §30) ------------------ #
+# Yahoo restates the average counts, the balance-sheet counts and each EPS line
+# SEPARATELY: Monster's FY2024 row has diluted shares 1,013M (old basis) beside
+# ordinary shares 1,946M (restated); Sensei's FY2024 has diluted shares 630M (old
+# basis) beside EPS -2.50 (restated: net income / EPS = 31M shares). So each group
+# finds its own basis.
+#   Count groups: (basis columns, columns multiplied by the factor).
+_SPLIT_COUNT_GROUPS = (
+    (("diluted_average_shares", "basic_average_shares"),
+     ("diluted_average_shares", "basic_average_shares")),
+    (("ordinary_shares_number", "share_issued"),
+     ("ordinary_shares_number", "share_issued", "treasury_shares_number")),
+)
+#   EPS columns: each is its own group, its basis = the count it implies
+#   (net income to common / EPS), divided by the factor.
+SPLIT_PER_SHARE_COLS = ("diluted_eps", "basic_eps")
+SPLIT_SHARE_COLS = ("diluted_average_shares", "basic_average_shares", "ordinary_shares_number",
+                    "share_issued", "treasury_shares_number")
+SPLIT_NI_COLS = ("net_income_common_stockholders", "net_income")   # read only, first present wins
+_BASIS_TOL = float(np.log(1.25))   # a row within 25% of its neighbour on the chosen basis
+_EPS_MIN = 0.05                     # smaller EPS: too rounded to imply a share count
+
+
+def restate_yahoo_splits(df: pd.DataFrame,
+                         splits: dict[str, list[tuple[pd.Timestamp, float]]],
+                         ) -> tuple[pd.DataFrame, Counts]:
+    """Put Yahoo share counts and EPS on today's split basis where Yahoo hasn't.
+
+    Yahoo restates a statement for a later split only sometimes: Booking (25:1,
+    2026-04) and CrowdStrike (4:1, 2026-07) were restated by the next fetch;
+    Monster (2:1, 2026-08-11), Amphenol (2026-09-03), Mueller (2026-07-01) and
+    SFBS (2026-08-21) were still served on the old basis in December, beside a
+    post-split quarter (Monster FY2025 984M diluted shares, Q3 2026 1,980M).
+    The average counts, the balance-sheet counts and each EPS line are restated
+    separately, so each group finds its own basis: a count group by its counts
+    (`_SPLIT_COUNT_GROUPS`), an EPS column by the count it implies (net income to
+    common / EPS) — Yahoo's EPS is often already restated beside an old-basis
+    count (Sensei, Clean Energy Tech), or right beside a mis-scaled one (IFCNF
+    FY2024: 2.44M diluted shares, EPS on the 24.4M basis).
+
+    `splits`: {symbol: [(ex-date, ratio), ...] ascending} — REAL splits only
+    (`data_layer/split_events.load_real`; a spin-off factor changes no count).
+
+    Per symbol and group, Yahoo rows of both frequencies on one timeline:
+      * a row dated after the last split is on today's basis (its filing came
+        after the split) — the anchor;
+      * an older row may already include the first k of the m splits after its
+        period end (k = 0..m). Each candidate is compared with the nearest row on
+        a known basis (same column); it is taken when within 25% and within half
+        the distance to the next candidate — else the row is left as it is.
+        Newest first, then repeated so a row refused against a newer neighbour
+        can match an older one resolved meanwhile (Skyquest FY2025: +25% shares
+        to the next quarter, 4% to the previous one);
+      * counts are multiplied by the remaining factor, EPS divided by it.
+
+    EDGAR rows are never changed (stored as first filed, by design). A symbol
+    with no row after its last split has no anchor and is left until one arrives.
+    A second run changes nothing.
+    """
+    counts: Counts = {"split_restated_cells": 0}
+    if (df.empty or not splits or "symbol" not in df.columns
+            or "period_end" not in df.columns):
+        return df, counts
+    yahoo = (df["source"] == "yfinance") if "source" in df.columns else pd.Series(True, index=df.index)
+    pe = pd.to_datetime(df["period_end"], errors="coerce")
+    ok = yahoo & pe.notna() & df["symbol"].isin(list(splits))
+    num = lambda c: pd.to_numeric(df[c], errors="coerce")
+    # (basis values, columns x factor, columns / factor, same-row count to match first)
+    groups: list[tuple[pd.DataFrame, list[str], list[str], str | None]] = []
+    for basis, mult in _SPLIT_COUNT_GROUPS:
+        basis = [c for c in basis if c in df.columns]
+        if basis:
+            groups.append((pd.DataFrame({c: num(c) for c in basis}),
+                           [c for c in mult if c in df.columns], [], None))
+    ni_col = next((c for c in SPLIT_NI_COLS if c in df.columns), None)
+    raw: dict[str, pd.Series] = {}      # counts as stored, before any restatement
+    for c, pair in zip(SPLIT_PER_SHARE_COLS, ("diluted_average_shares", "basic_average_shares")):
+        if c in df.columns and ni_col is not None:
+            # A 2-decimal EPS under 0.05 implies no usable count (rounding: -0.01 is
+            # anything from -0.005 to -0.015) -> not judged, left as it is.
+            eps = num(c).where(num(c).abs() >= _EPS_MIN)
+            groups.append((pd.DataFrame({c: num(ni_col) / eps}), [], [c], pair))
+            if pair in df.columns:
+                raw[pair] = num(pair)
+    today: dict[str, pd.Series] = {}    # count column -> its value where on today's basis
+    for vals, mult, div, pair in groups:
+        row_ref = today.get(pair) if pair else None
+        row_raw = raw.get(pair) if pair else None
+        known_all: set = set()
+        for sym, idx in df.index[ok].groupby(df.loc[ok, "symbol"]).items():
+            known = _restate_factors(sorted(idx, key=lambda i: pe[i], reverse=True),
+                                     pe, vals, splits[sym], row_ref, row_raw)
+            known_all.update(known)
+            for i, f in known.items():
+                if abs(f - 1.0) <= 1e-9:
+                    continue
+                for c in mult:
+                    v = pd.to_numeric(df.at[i, c], errors="coerce")
+                    if pd.notna(v):
+                        df.at[i, c] = float(v) * f
+                        counts["split_restated_cells"] += 1
+                for c in div:
+                    v = pd.to_numeric(df.at[i, c], errors="coerce")
+                    if pd.notna(v):
+                        df.at[i, c] = float(v) / f
+                        counts["split_restated_cells"] += 1
+        for c in mult:
+            today[c] = num(c).where(df.index.isin(list(known_all)))
+        if pair and pair in today and pair in raw and ni_col is not None:
+            # A tiny EPS can't place itself; it follows its count when the two
+            # agreed as stored (Sensei Q1 2025: -0.02 beside 719M -> -0.40 beside 36M).
+            c = div[0]
+            e = num(c)
+            fc = today[pair] / raw[pair]
+            follow = (ok & (e.abs() < _EPS_MIN) & (e != 0) & fc.notna()
+                      & ((fc - 1).abs() > 1e-9)
+                      & ((num(ni_col) / (e * raw[pair])).between(0.8, 1.25)))
+            for i in df.index[follow]:
+                df.at[i, c] = float(e[i]) / float(fc[i])
+                counts["split_restated_cells"] += 1
+    return df, counts
+
+
+def _restate_factors(order: list, pe: pd.Series, vals: pd.DataFrame,
+                     ev: list[tuple[pd.Timestamp, float]],
+                     row_ref: pd.Series | None = None,
+                     row_raw: pd.Series | None = None) -> dict[object, float]:
+    """{row: factor} for every row of one symbol and group whose basis is known
+    (factor 1.0 = already on today's basis); `order` newest first. `row_ref`: a
+    same-row value on today's basis to match first (an EPS line's diluted count).
+    `row_raw`: that same-row value as stored — a row whose basis matches it but
+    whose own basis stayed unknown is left alone: EPS consistent with its count
+    moves only with the count (PPBT, BuzzFeed)."""
+    refs: dict[object, float] = {}           # rows on a known basis -> their factor
+    pending: list[tuple[object, list[float]]] = []
+    for i in order:
+        if vals.loc[i].isna().all():
+            continue                          # nothing to tell this row's basis by
+        after = [r for d, r in ev if d > pe[i]]
+        if not after:
+            refs[i] = 1.0                     # anchor: filed after the last split
+            continue
+        cands = [float(np.prod(after[k:])) for k in range(len(after) + 1)]   # k=m -> 1.0
+        f = None
+        a = vals.loc[i].dropna()
+        if row_ref is not None and pd.notna(row_ref.get(i)):
+            if len(a) and a.iloc[0] > 0 and row_ref[i] > 0:
+                f = _unambiguous(float(np.log(a.iloc[0] / row_ref[i])), cands)
+            if f is None:
+                continue                      # misses its own known count: left alone
+                                              # (BuzzFeed FY2023: other net-income line)
+        elif row_raw is not None and pd.notna(row_raw.get(i)) and row_raw[i] > 0:
+            if len(a) and a.iloc[0] > 0 and abs(np.log(a.iloc[0] / row_raw[i])) <= _BASIS_TOL:
+                continue                      # same basis as a count we couldn't place
+        if f is None:
+            pending.append((i, cands))
+        else:
+            refs[i] = f
+    while pending:                            # newest first; repeat while rows resolve
+        left = []
+        for i, cands in pending:
+            f = _pick_factor(vals, pe, i, refs, cands)
+            if f is None:
+                left.append((i, cands))
+            else:
+                refs[i] = f
+        if len(left) == len(pending):
+            break
+        pending = left
+    return refs
+
+
+def _pick_factor(vals: pd.DataFrame, pe: pd.Series, i, refs: dict[object, float],
+                 cands: list[float]) -> float | None:
+    """The candidate factor that puts row `i` on the basis of the nearest newer or
+    nearest older row on a known basis (sharing a column) — whichever fits closer;
+    None if neither exists or the fit is ambiguous."""
+    fits = []
+    for side in ([j for j in refs if pe[j] >= pe[i]], [j for j in refs if pe[j] < pe[i]]):
+        for j in sorted(side, key=lambda j: abs(pe[j] - pe[i])):
+            m = next((float(np.log(a / (b * refs[j])))
+                      for a, b in ((vals.at[i, c], vals.at[j, c]) for c in vals.columns)
+                      if pd.notna(a) and pd.notna(b) and a > 0 and b > 0), None)
+            if m is not None:
+                fits.append(m)
+                break
+    best = [f for f in (_unambiguous(m, cands) for m in fits) if f is not None]
+    if not best:
+        return None
+    # both sides fit: take the closer one
+    return min(best, key=lambda f: min(abs(m + float(np.log(f))) for m in fits))
+
+
+def _unambiguous(m: float, cands: list[float]) -> float | None:
+    """The candidate f with |m + log f| smallest, if within 25% AND within half the
+    distance to the next candidate — then the restated value can't be read as
+    another basis on a later run (idempotent). FBYD — counts up ~50%/yr beside a
+    1.2 split — stays put."""
+    dist = [abs(m + float(np.log(f))) for f in cands]
+    best = int(np.argmin(dist))
+    spacing = min((abs(np.log(cands[k] / cands[best])) for k in range(len(cands)) if k != best),
+                  default=np.inf)
+    return cands[best] if dist[best] <= min(_BASIS_TOL, spacing / 2) else None

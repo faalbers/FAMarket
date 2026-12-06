@@ -9,6 +9,7 @@ Defects found in the data system's output databases that are best fixed where th
 - **§20:** smaller items.
 - **§21-§22:** calculations and data to add.
 - **§23 on:** later defects, in the order they were found.
+- **§26 on:** found while verifying the fixes (2026-11-22, prices 2026-11-20).
 
 Each item is self-contained:
 - **Made today** — how the data is built now, quoting the database's own reference file (`databases/<name>.md`, section named), so each fix reads as "change this step";
@@ -16,14 +17,23 @@ Each item is self-contained:
 - **how to fix** it;
 - a **check** — SQL to run directly against the named database file to confirm the problem, and later that the fix worked. Queries that span two files use `ATTACH`. Counts drift with every refresh; the examples are the stable test cases.
 
+## Status after the data system's rounds 1-20 — verified 2026-11-22 (prices 2026-11-20)
+
+Each item's own check was re-run on the new data (`research/fix_verification.py` in this project; the data system's report is `docs/fix_list_for_data_system_done.md`).
+
+- **Fixed and verified:** §1 (empty Yahoo rows 7,278 / 15,746 → 0), §2 (market cap = Yahoo's for GOOGL, BRK-B, META, MSFT), §3 (`price_flags`: every named case flagged), §4 (AAT, JBTM; 0 future rows, 0 positive capex), §5 (0 zero placeholders), §6 (types), §7 (0 absurd betas / fractions), §9 (ARE / WHR streak 0; TROW, ORI decades), §10 / §16 (MNST EPS trend 77 → 8, PEG 4.9), §11, §12 (AMZN December only), §13 (MET ~68B), §14 (share counts 74-84% filled 2015-20), §15 (`is_delisted`), §17 (`fair_value_tail`), §18, §19 (0 negative debt/EBITDA), §21 (new columns filled for ~1,900 of 1,960 listed ≥ $2B), §23 (JPM non-interest expense 95.6B), §24 (0 rows), §25 (CIK on 7,608 of 7,683).
+- **Recorded, kept as designed:** §8 (indices still set aside here), §20 (raw surprises and far targets kept), §22 (deferred).
+- **Still open:** the open sub-items inside §10 (EPS stored first-filed, by design), §13 (Japanese banks' revenue definition), SYBT fee-only EDGAR revenue.
+- **Found after the fixes:** §26-§32 below.
+
 ## Database files referred to
 
-- **`symbols.db`** — table `symbols`: the master universe, `security_type`, `is_active` / `is_validated`. → issues 6, 15, 25
-- **`ohlcv.db`** — table `ohlcv`: daily bars, `adj_close`, `dividends`, `splits`. → issues 3, 20
-- **`financials.db`** — table `financials`: annual + quarterly statements, Yahoo (`source = 'yfinance'`) and SEC EDGAR (`source = 'edgar'`). → issues 1, 4, 7, 10, 12, 13, 14, 20, 22, 23, 24
+- **`symbols.db`** — table `symbols`: the master universe, `security_type`, `is_active` / `is_validated`. → issues 6, 15, 25, 29
+- **`ohlcv.db`** — table `ohlcv`: daily bars, `adj_close`, `dividends`, `splits`. → issues 3, 20, 28, 32
+- **`financials.db`** — table `financials`: annual + quarterly statements, Yahoo (`source = 'yfinance'`) and SEC EDGAR (`source = 'edgar'`). → issues 1, 4, 7, 10, 12, 13, 14, 20, 22, 23, 24, 26, 30
 - **`quotes.db`** — table `quotes`: Yahoo quote/profile snapshot (`marketCap`, `sharesOutstanding`, `recommendationMean`, `beta`, …). → issues 2, 5, 7, 20, 25
 - **`signals.db`** — tables `estimates`, `earnings_surprise`, `ownership`: analyst consensus and event dates. → issues 5, 7, 11, 20
-- **`analysis.db`** — table `analysis`: computed metrics per symbol (`market_cap`, `pe`, `eps_ttm`, …). → issues 2, 7, 9, 10, 16, 17, 18, 19, 21, 24, 25
+- **`analysis.db`** — table `analysis`: computed metrics per symbol (`market_cap`, `pe`, `eps_ttm`, …). → issues 2, 7, 9, 10, 16, 17, 18, 19, 21, 24, 25, 27, 31
 - **`indices.db`** — table `sector_industry_index`: self-built sector/industry indices. → issue 8
 - **`macro.db`** — no issues found (FRED series matched BLS, the Fed and Yahoo's `^TNX`).
 
@@ -851,6 +861,154 @@ Found 2026-11-11 (prices 2026-11-06), building peer groups and reading the lists
   WHERE s.is_active = 1 AND s.is_validated = 1 AND s.security_type IN ('stock', 'adr');
   -- in quotes.db: the misfiled examples
   SELECT symbol, industry FROM quotes WHERE symbol IN ('RIOT', 'MARA', 'WULF', 'PSA', 'CUBE', 'EXR', 'SLF', 'MFC');
+  ```
+
+## 26. Real revenue years lost by the revenue sub-line / same-year tests — `financials.db`
+
+Found 2026-11-22 (prices 2026-11-20).
+
+- **Made today** (`financials.md` → "Cleaning"): "a revenue tag whose last year is > 3x off Yahoo's first year while assets moved < 1.5x is treated as a sub-line and left NULL"; and → "Same-year revenue test": a tag > 25% off Yahoo's revenue (median over shared years) "is not used, for annual and quarterly rows; a later tag can fill its periods, else revenue stays NULL".
+- **What:** both tests also fire on **real** revenue changes, so good SEC years become NULL with nothing to fill them:
+  - **a collapse and recovery at the seam:** Carnival FY2021 ~1.9B vs Yahoo's FY2022 12.2B (6x) → CCL 2019-2021 NULL; Royal Caribbean and Norwegian Cruise 2018-2021;
+  - **a spin-off recast in Yahoo's years:** Western Digital's Yahoo FY2023 is 6.3B (recast without SanDisk) vs SEC FY2022 18.8B → all WDC SEC revenue 2015-2022 NULL;
+  - others in the check below: DTE and Xcel 2019-21, MercadoLibre 2019-20, Kraft Heinz 2014-15, TAL 2017-22.
+- **Scale:** 71 listed companies ≥ $2B have 213 annual SEC years with net income but no revenue, between years that do have revenue (2026-11-20). Some are intended (fee-only banks: Popular, Flagstar).
+- **Impact:** growth trends run on fewer or older years (`revenue_growth_trend` for CCL 5.4%/yr: with 2019-21 missing, its 6 points reach back to 2016-18 — ~23%/yr over the last 6 years by date); per-share and margin history have holes.
+- **How to fix:**
+  1. **Sub-line test:** also require the tag to be off against the company's **own neighbouring SEC years** (a sub-line is small every year; a real collapse or recovery is not), or against net income / assets moving in the same direction. Don't blank on the Yahoo seam alone.
+  2. **Same-year test:** skip it when Yahoo's shared years are recast for a spin-off or discontinued operations — compare against SEC's own recast figure for that year instead (the 8-K / next 10-K recast).
+  3. **Never blank a period without a replacement** when the tag passed the company's own year-to-year consistency: keep the value and mark it (`revenue_flag`) instead.
+  - **Needs a one-time EDGAR re-run** for the companies in the check.
+- **Check:**
+  ```sql
+  -- in financials.db with analysis.db attached: SEC years with net income but no revenue,
+  -- between years that have revenue (expect only fee-only banks once fixed)
+  ATTACH 'analysis.db' AS a;
+  SELECT f.symbol, count(*) AS lost_years, group_concat(substr(f.period_end, 1, 4), ',') AS years
+  FROM financials f JOIN a.analysis x USING (symbol)
+  WHERE f.freq = 'annual' AND f.source = 'edgar' AND f.total_revenue IS NULL
+    AND f.net_income IS NOT NULL AND x.peer_universe = 1 AND x.market_cap >= 2e9
+    AND EXISTS (SELECT 1 FROM financials e WHERE e.symbol = f.symbol AND e.freq = 'annual'
+                AND e.source = 'edgar' AND e.total_revenue > 0 AND e.period_end < f.period_end)
+    AND EXISTS (SELECT 1 FROM financials y WHERE y.symbol = f.symbol AND y.freq = 'annual'
+                AND y.total_revenue > 0 AND y.period_end > f.period_end)
+  GROUP BY f.symbol ORDER BY lost_years DESC;
+  ```
+
+## 27. Growth trends take the last 6 points, not the last 6 years — `analysis.db`
+
+Found 2026-11-22.
+
+- **Made today** (`analysis.md` → "5. Growth", `<x>_growth_trend`): "Theil-Sen slope … of ln(value) over the last up to 6 annual points on their real dates; ≥ 4 points".
+- **What:** when years are missing (§26, or very old EDGAR rows), "the last 6 points" reach back a decade or more and pull in wrong old values.
+  - **TCBI:** revenue 2009-2011 stored as ~0.0002-0.0006B (wrong tag), then nothing until 2022-2025 (~1.0-1.3B) → `revenue_growth_trend` **77%/yr**; the real rate is ~8%.
+  - 12 listed companies ≥ $2B have a 6-point window spanning > 8 years (AEM, LPL, ALC, HWC, TCBI, BPOP, FLG, HMC, TAL, DTE, NCLH, RCL).
+- **How to fix:** take the points within the last ~6 **years** of the newest one (newest − 5.5 years), not the last 6 rows; NULL with < 4 points in that window. The same applies to every `*_growth_trend` and the per-share growth columns.
+- **Check:**
+  ```sql
+  -- in analysis.db with financials.db attached: windows spanning > 8 years (expect 0 once fixed)
+  ATTACH 'financials.db' AS f;
+  WITH r AS (SELECT symbol, period_end,
+                    row_number() OVER (PARTITION BY symbol ORDER BY period_end DESC) AS k
+             FROM f.financials WHERE freq = 'annual' AND total_revenue > 0),
+  w AS (SELECT symbol, (julianday(max(period_end)) - julianday(min(period_end))) / 365.25 AS span
+        FROM r WHERE k <= 6 GROUP BY symbol)
+  SELECT a.symbol, round(w.span, 1) AS span_years, round(a.revenue_growth_trend, 1) AS trend
+  FROM analysis a JOIN w USING (symbol)
+  WHERE a.peer_universe = 1 AND a.market_cap >= 2e9 AND a.revenue_growth_trend IS NOT NULL AND w.span > 8
+  ORDER BY w.span DESC;
+  ```
+
+## 28. `price_flags` has no index on `symbol` — `ohlcv.db`
+
+Found 2026-11-22. Small.
+
+- **Made today** (`ohlcv.md` → "Table `price_flags`"): written on every fetch; `sqlite_master` lists no index for it.
+- **What:** every per-symbol lookup scans all ~72k rows (`EXPLAIN QUERY PLAN`: `SCAN price_flags`). Cheap once, but a loop over many symbols pays it each time (here 1 s → 11 s for a few thousand lookups).
+- **How to fix:** `CREATE INDEX idx_price_flags_symbol ON price_flags(symbol, start_date)` when the table is written.
+- **Check:**
+  ```sql
+  -- in ohlcv.db: expect an index row once fixed
+  SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'price_flags';
+  ```
+
+## 29. Rights lines typed `stock` — `symbols.db`
+
+Found 2026-11-22.
+
+- **Made today** (`symbols.md` → `security_type`): mapped from Polygon's type code, "`RIGHT`→warrant". Lines that came from other lists keep `stock`.
+- **What:** 18 live, not-delisted `-RI` lines are typed `stock` — SPAC rights (GLED-RI, JACS-RI, WPAC-RI, …) and Bristol-Myers' contingent value right CELG-RI. They enter stock statistics.
+- **How to fix:** type a symbol ending `-RI` (and `-WT`, `.WS`, `-WS`) as `warrant` regardless of the source list, unless Yahoo's quote type says otherwise.
+- **Check:**
+  ```sql
+  -- in symbols.db: expect 0 once fixed
+  SELECT symbol, name FROM symbols WHERE is_active = 1 AND is_validated = 1
+    AND security_type = 'stock' AND coalesce(is_delisted, 0) != 1
+    AND (symbol LIKE '%-RI' OR symbol LIKE '%-WT' OR symbol LIKE '%.WS' OR symbol LIKE '%-WS');
+  ```
+
+## 30. Yahoo share counts not restated after a recent split — `financials.db`
+
+Found 2026-11-22.
+
+- **Made today** (`financials.md` → "Per-share values and share counts: split basis differs by source"): "**Yahoo rows:** already restated to today's basis (NVDA FY2023 ~25.1B) — do not adjust again."
+- **What:** not true for splits after mid-2026. The latest Yahoo annual row still sits on the old basis:
+  - Monster (2-for-1, 2026-08-11): FY2025 984M diluted shares vs 1,958M outstanding now; Amphenol (2-for-1, 2026-09-03) 1,278M vs 2,469M; Mueller (2026-07-01) 111M vs 218M; SFBS (2026-08-21) 55M vs 109M.
+  - Restated as documented: Booking (25-for-1, 2026-04), Piper Sandler (2026-03), CrowdStrike (2026-07-02).
+  - Most likely the stored Yahoo statements were fetched before the split and not fetched again.
+- **Impact:** any share-count or per-share series that trusts the rule gets a false 2x jump in the newest year. (The analysis layer's per-share series picks the nearest basis, so its columns are fine; raw use of `financials` is not.)
+- **How to fix:** after a split is recorded in `ohlcv.splits`, re-fetch the company's Yahoo statements (or restate the stored Yahoo share and per-share columns by the split), and say in `financials.md` which rows are restated.
+- **Check:**
+  ```sql
+  -- in financials.db with ohlcv.db and quotes.db attached: latest Yahoo count vs today's after a later split
+  -- (expect now_m ~ yahoo_m, give or take buybacks, once fixed)
+  ATTACH 'ohlcv.db' AS o; ATTACH 'quotes.db' AS q;
+  WITH y AS (SELECT symbol, max(period_end) AS pe FROM financials
+             WHERE freq = 'annual' AND source = 'yfinance' AND diluted_average_shares > 0 GROUP BY symbol)
+  SELECT y.symbol, y.pe, s.date AS split_date, s.splits AS ratio,
+         round(f.diluted_average_shares / 1e6) AS yahoo_m, round(qq.sharesOutstanding / 1e6) AS now_m
+  FROM y JOIN financials f ON f.symbol = y.symbol AND f.period_end = y.pe AND f.freq = 'annual'
+  JOIN o.ohlcv s ON s.symbol = y.symbol AND s.splits >= 1.5 AND s.date > y.pe
+  JOIN q.quotes qq ON qq.symbol = y.symbol
+  WHERE y.symbol IN ('MNST', 'APH', 'MLI', 'SFBS', 'BKNG', 'CRWD', 'PIPR') ORDER BY y.symbol;
+  ```
+
+## 31. Industry benchmark ETFs picked by correlation alone — `analysis.db`
+
+Found 2026-11-22.
+
+- **Made today** (`analysis.md` → "Table `industry_benchmark`", "The rule"): "**Pick:** highest correlation; it needs 0.70+ and 0.05+ above the sector SPDR, else the SPDR."
+- **What:** a broad or unrelated fund that happens to move with the industry wins over the industry's own fund, so "stock vs its industry" compares with something else:
+  - Advertising Agencies → XSW (software, 0.72); Specialty Business Services → IPAY (payments, 0.73); Real Estate Services → IBUY (online retail, 0.73); Engineering & Construction → AIRR (an industrial "renaissance" basket); Apparel Manufacturing → FXD (consumer discretionary AlphaDEX).
+  - 56 of 146 industries differ from a hand-checked holdings-based mapping (e.g. regional banks, P&C insurers KBWP, E&P XOP, semiconductors SOXX).
+- **How to fix:**
+  1. **Candidates by holdings, not price alone:** an ETF qualifies for an industry only when ≥ ~30% of its weight is in that industry's members (holdings from the fund sponsor or Yahoo's fund data), or its name / category names the industry.
+  2. Among qualified ETFs pick the highest correlation; else the sector SPDR, marked `sector`.
+  3. Keep `runner_up` for review.
+- **Check:**
+  ```sql
+  -- in analysis.db: the examples (expect an industry-specific fund or the sector SPDR once fixed)
+  SELECT industry, benchmark, fit, round(benchmark_corr, 2), spdr, round(spdr_corr, 2)
+  FROM industry_benchmark WHERE industry IN ('Advertising Agencies', 'Specialty Business Services',
+    'Real Estate Services', 'Engineering & Construction', 'Apparel Manufacturing');
+  ```
+
+## 32. Spin-off price factors stored as splits — `ohlcv.db`
+
+Found 2026-11-22.
+
+- **Made today** (`ohlcv.md` → columns): "**`splits`** — split ratio on the ex-date (`4.0` = 4-for-1, `0.1` = 1-for-10 reverse)". The analysis layer already treats events within 10% of 1:1 as spin-offs (`analysis.md` → per-share growth).
+- **What:** Yahoo also records spin-off price adjustments as "splits", some far from 1:1: Becton Dickinson 1.272 (2026-02-10), Resideo 1.437 (2026-08-04), Corteva 6.665 (2026-10-01), Comcast 1.067 (2026-01-05). The share count did not change. 275 events since 2020 have a ratio that is neither a whole number (or 1/n), nor 3:2, 5:4, 4:3, 5:2, nor within 5% of 1.
+- **Impact:** anyone restating share counts or per-share values by `splits` — as `financials.md` says to do for EDGAR rows — multiplies by a factor that never happened (BDX's older share counts 27% too high).
+- **How to fix:** store spin-off factors apart (`spinoff_factor`), or add `split_kind` (`split` / `spinoff`): a split when the ratio is a whole number or a common fraction and the share count moves by it (`quotes.sharesOutstanding`, the next SEC filing); else a spin-off.
+- **Check:**
+  ```sql
+  -- in ohlcv.db: non-standard ratios since 2020 (expect them marked as spin-offs once fixed)
+  SELECT count(*) FROM ohlcv WHERE splits > 0 AND date >= '2020'
+    AND abs(splits - round(splits)) > 0.001 AND abs(1 / splits - round(1 / splits)) > 0.001
+    AND abs(splits - 1) > 0.05 AND splits NOT IN (1.5, 1.25, 2.5) AND abs(splits - 4.0 / 3) > 0.001;
+  SELECT symbol, date, splits FROM ohlcv
+  WHERE symbol IN ('CMCSA', 'BDX', 'REZI', 'CTVA') AND splits > 0 AND date >= '2025';
   ```
 
 ## Known gaps / limitations

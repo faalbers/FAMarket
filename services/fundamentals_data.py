@@ -16,6 +16,7 @@ import pandas as pd
 from analysis_layer import metrics
 from config import settings
 from core.database import Database
+from data_layer import split_events
 
 FREQ_LABELS = {"Annual": "annual", "Quarterly": "quarterly"}
 
@@ -80,7 +81,9 @@ def load_splits(symbol: str) -> pd.Series:
     with Database(settings.OHLCV_DB) as db:
         if not db.table_exists("ohlcv"):
             return pd.Series(dtype=float)
-        frame = db.read("ohlcv", where="symbol = ?", params=[symbol])
+        # Real splits only — spin-off price factors left out (fix list §32).
+        real = split_events.load_real(db, symbols=[symbol])
+        frame = real if real is not None else db.read("ohlcv", where="symbol = ?", params=[symbol])
     if frame.empty or "splits" not in frame.columns:
         return pd.Series(dtype=float)
     values = pd.Series(pd.to_numeric(frame["splits"], errors="coerce"))

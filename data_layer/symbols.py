@@ -210,7 +210,9 @@ def discover_edgar() -> pd.DataFrame:
             "symbol": rec["ticker"].strip().upper(),
             "polygon_symbol": None,
             "name": rec.get("title"),
-            "security_type": None,  # unknown until yfinance quoteType fallback
+            # unknown until yfinance quoteType fallback — except rights / warrants,
+            # which Yahoo would call EQUITY (fix list §29)
+            "security_type": suffix_type(rec["ticker"].strip().upper()),
             "cik": rec.get("cik_str"),
             "source": "edgar",
             "is_validated": False,
@@ -442,6 +444,15 @@ _PREFERRED_NAME = re.compile(
     re.IGNORECASE,
 )
 _ADR_NAME = re.compile(r"\bADR\b|/ADR|American Depositary", re.IGNORECASE)
+# Rights and warrants by ticker suffix (fix list §29). Polygon types them itself
+# (RIGHT / WARRANT -> warrant); the SEC list has no type, and Yahoo calls them
+# EQUITY, so lines from it ended up `stock` (GLED-RI, CELG-RI).
+_WARRANT_SUFFIX = re.compile(r"(?:-RI|-WT|\.WS|-WS)$")
+
+
+def suffix_type(symbol: str) -> str | None:
+    """`warrant` for a rights / warrant ticker suffix, else None."""
+    return "warrant" if _WARRANT_SUFFIX.search(symbol or "") else None
 #: Types the financials fetchers (yfinance + EDGAR) cover.
 FINANCIALS_TYPES = ("stock", "reit", "adr")
 
@@ -453,6 +464,10 @@ def _correct_types() -> int:
       `stock` (ASBHY, OBOCY: companies on the SEC mutual-fund list).
     * `stock` with no Yahoo market cap whose name reads as a preferred / note
       (ACGLN, AGNCL, ADAMG) -> `preferred`.
+    * `stock` / `adr` with a rights or warrant suffix (-RI, -WT, .WS, -WS) and no
+      Yahoo market cap -> `warrant` (fix list §29: SEC-list SPAC rights, CELG-RI).
+      Yahoo's quoteType can't tell them apart (EQUITY); a market cap would mean a
+      real share line, so it keeps the type.
 
     Runs every fetch, after the quote fetch: Polygon discovery re-writes its own
     type (CS -> stock) each run, so a one-off fix would not stick. The review's
@@ -471,6 +486,12 @@ def _correct_types() -> int:
         syms = s.query(f"SELECT symbol, name, security_type FROM {TABLE}")
         changes: list[tuple[str, str]] = []
         for sym, name, st in syms.itertuples(index=False):
+            if st in ("stock", "adr") and suffix_type(sym):
+                cap = quotes.at[sym, "marketCap"] if (
+                    sym in quotes.index and "marketCap" in quotes.columns) else None
+                if pd.isna(cap):
+                    changes.append(("warrant", sym))
+                    continue
             if sym not in quotes.index:
                 continue
             qrow = quotes.loc[sym]

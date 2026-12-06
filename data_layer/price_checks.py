@@ -119,6 +119,20 @@ def find_price_flags(rows: pd.DataFrame) -> pd.DataFrame:
     return out[FLAG_COLUMNS]
 
 
+INDEX = "idx_price_flags_symbol"
+
+
+def ensure_index(db) -> None:
+    """Index `price_flags` on (symbol, start_date) — fix list §28.
+
+    Per-symbol lookups (the analysis's price-quality reads, the per-fetch DELETE)
+    otherwise scan the whole table. `IF NOT EXISTS` makes it a no-op once built;
+    the writers only DELETE rows, never drop the table, so it persists.
+    """
+    if db.table_exists(TABLE):
+        db.execute(f'CREATE INDEX IF NOT EXISTS "{INDEX}" ON "{TABLE}" (symbol, start_date)')
+
+
 def flags_for(rows: pd.DataFrame) -> pd.DataFrame:
     """`find_price_flags` over a multi-symbol frame."""
     if rows is None or rows.empty:

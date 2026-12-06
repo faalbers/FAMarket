@@ -56,12 +56,13 @@ import warnings
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 
 from config import settings, type_map
 from core.database import Database
 from core.market_calendar import last_completed_session
-from data_layer import fetch_status, price_checks, staleness
+from data_layer import fetch_status, price_checks, split_events, staleness
 from data_layer.cleaning_rules import (
     clean_estimates,
     clean_financials,
@@ -502,7 +503,8 @@ class YFinanceOHLCV(BaseFetcher):
         fall back to upsert: the good rows survive, the fetch still lands, and the
         run-summary WARNING still names them. Everything else is fully replaced.
 
-        Price flags (`data_layer/price_checks.py`) are rewritten alongside for the
+        Price flags (`data_layer/price_checks.py`) and split events
+        (`data_layer/split_events.py`) are rewritten alongside for the
         fully-replaced symbols. A truncated symbol keeps its old flags — its stored
         series is a merge, not the response.
         """
@@ -516,6 +518,7 @@ class YFinanceOHLCV(BaseFetcher):
             super()._write(db, rows[~suspect])                       # write_mode: replace_by
             db.upsert(self.table, rows[suspect], key=self.upsert_key)
         self._write_price_flags(db, rows[~suspect])
+        split_events.write_for(db, rows[~suspect])      # fix list §32
 
     def _write_price_flags(self, db: Database, rows: pd.DataFrame) -> None:
         """Replace these symbols' rows in `price_flags` (fix list §3, §20)."""
@@ -529,6 +532,7 @@ class YFinanceOHLCV(BaseFetcher):
                 syms,
             )
         db.append(price_checks.TABLE, flags)
+        price_checks.ensure_index(db)
         self._price_flag_count += len(flags)
 
     def _check_coverage(
@@ -773,9 +777,18 @@ class YFinanceFinancials(BaseFetcher):
 
     def not_due_symbols(self, candidates: list[str]) -> set[str]:
         # Statements appear ~4x/year; defer symbols whose next filing can't
-        # exist yet (cycle + FINANCIALS_REPORT_LAG_DAYS). Trade-off: mid-cycle
-        # restatements wait for the next due window.
-        return staleness.financials_not_due(candidates)
+        # exist yet (cycle + FINANCIALS_REPORT_LAG_DAYS), judged on Yahoo's own
+        # rows. Trade-off: mid-cycle restatements wait for the next due window —
+        # except a split since the last fetch, which Yahoo restates the share
+        # counts for (fix list §30).
+        not_due = staleness.financials_not_due(candidates, source="yfinance")
+        with Database(settings.SYMBOLS_DB) as status_db:
+            last = fetch_status.last_fetched_dates(status_db, self.name)
+        resplit = staleness.split_since_fetch(not_due, last)
+        if resplit:
+            self.log.info("Split since the last fetch — %d symbols due for restated "
+                          "share counts", len(resplit))
+        return not_due - resplit
 
     def fetch_one(self, symbol: str) -> pd.DataFrame | None:
         import yfinance as yf
@@ -791,8 +804,54 @@ class YFinanceFinancials(BaseFetcher):
         return rows if not rows.empty else None
 
     def _write(self, db: Database, rows: pd.DataFrame) -> None:
+        """Upsert, then put the written symbols' stored Yahoo rows on today's split
+        basis where Yahoo served them unrestated (fix list §30). Yahoo re-sends the
+        old basis on every fetch until it restates, so this runs after each write."""
         self._warn_period_drift(db, rows)
+        rows = self._keep_stored_values(db, rows)
         super()._write(db, rows)
+        if not rows.empty:
+            split_events.restate_financials(db, symbols=rows["symbol"].unique().tolist())
+
+    def _keep_stored_values(self, db: Database, rows: pd.DataFrame) -> pd.DataFrame:
+        """A line Yahoo leaves out keeps its stored Yahoo value.
+
+        A batch is upserted as one frame, so a line one company's response lacks
+        is a NULL column cell for it — and the upsert wrote that NULL over the
+        stored value. On 2026-12-06 (00:38-01:25) Yahoo served income statements
+        without the share-count and EPS lines: 5,624 stored diluted counts (1,067
+        companies) were blanked. Now a NULL never replaces a stored value of a
+        row that is already Yahoo's own. A row EDGAR filled first is taken over
+        as before (Yahoo's values, NULLs included).
+        """
+        if rows.empty or not db.table_exists(self.table):
+            return rows
+        have = set(db.columns(self.table))
+        key = list(self.upsert_key)
+        cols = [c for c in rows.columns if c in have and c not in key and c != "source"]
+        if not cols:
+            return rows
+        syms = rows["symbol"].unique().tolist()
+        stored = db.query(
+            f'SELECT {", ".join(key + cols)} FROM "{self.table}" WHERE source = \'yfinance\' '
+            f'AND symbol IN ({", ".join("?" for _ in syms)})', syms)
+        if stored.empty:
+            return rows
+        merged = rows[key].merge(stored, on=key, how="left")
+        merged.index = rows.index
+        rows = rows.copy()
+        filled = 0
+        for c in cols:
+            gap = rows[c].isna() & merged[c].notna()
+            if gap.any():
+                col = rows[c].where(~gap, merged[c])
+                if col.dtype == object:    # sqlite3 can't bind numpy scalars in object columns
+                    col = col.map(lambda v: v.item() if isinstance(v, np.generic) else v)
+                rows[c] = col
+                filled += int(gap.sum())
+        if filled:
+            self.log.info("Kept %d stored values Yahoo left out of this batch", filled)
+        return rows
 
     def _warn_period_drift(self, db: Database, rows: pd.DataFrame) -> None:
         """WARN when two periods for the same (symbol, freq) fall within

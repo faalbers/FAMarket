@@ -70,6 +70,7 @@ def _flag_all(write: bool) -> pd.DataFrame:
             if db.table_exists(price_checks.TABLE):
                 db.execute(f'DELETE FROM "{price_checks.TABLE}"')
             db.append(price_checks.TABLE, flags)
+            price_checks.ensure_index(db)
     return flags
 
 

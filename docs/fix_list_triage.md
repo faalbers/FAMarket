@@ -2,6 +2,17 @@
 
 Internal tracker for working through `docs/fix_list_for_data_system.md` on branch `feature/data-system-fixes`. Results for the reviewer go in `docs/fix_list_for_data_system_done.md`.
 
+## Part 2 hand-over (§26-§32, started 2026-12-05) — READ FIRST after a compact
+
+- **Task:** fix §26-§32; report in `docs/fix_list_for_data_system_done_2.md` (update after EACH fix is done + tested; style = part 1 report). Work on master, no branch; commit only when asked (§28-§32 except §26/§27/§31 + the outage fix committed 2026-12-06). User runs full analysis; I do read-only test builds only.
+- **Order:** §28 → §29 → §32 → §30 → §26 → §27 → §31.
+- **Done + reported:** §28 (round 21), §29 (round 22), §32 (round 23), §30 (round 24 — stored rows restated, backup `2026-12-05_11-18-32_restate_yahoo_splits`; scratch tools `s30_dry2.py` dry run on a backup copy, `s30_consist.py` NI = EPS x shares check, `s30_build.py old|new` subset build with old = backup financials).
+- **PENDING (2026-12-06):** Yahoo share/EPS outage — stored blanks refilled; 686 companies still need `python -m scripts.refetch_yahoo_outage` once its probe passes (Yahoo serving share lines again), then a full analysis run by the user.
+- **Lesson (§30):** `import testbuild` stubs EVERY Database write process-wide — never import it before a step that must write (a copy); an empty subset = a FULL build, assert non-empty.
+- **Then:** §26 (EDGAR revenue sub-line / same-year tests, needs a re-fetch script like `scripts/refetch_edgar_revenue.py`), §27 (growth trend window = last ~6 years by date, not 6 rows), §31 (benchmark ETFs by holdings). Finally ONE full read-only test build (pickle to scratchpad) for the user to diff against their run.
+- **Scratchpad tools** (`C:\Users\chalb\AppData\Local\Temp\claude\s\429054493001\scratchpad`): `testbuild.py` (read-only run_analysis, all Database writes captured, push disabled; run with cwd = project), `s32_diff.py old.parquet new.parquet` (column diff), `staleness_old.py` (HEAD copy), `s30_dry.py` (restate dry run on a copy).
+- **Rules learned:** never `git stash` (the user edits `docs/fix_list_for_data_system.md` — their uncommitted §26-§32 text); save scratch files with absolute paths; pre-existing pyright errors: pipeline.py ~390, yfinance_fetcher.py ~925, symbols.py ~298/300.
+
 ## Waiting for your input
 
 - **Group H part 4 (relative strength vs the industry) done 2026-11-22:** the analysis run checked. One fix after it (3-year values missed price flags older than 2 years), applied by the next runs.

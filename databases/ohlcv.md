@@ -24,7 +24,21 @@ Join key: `symbol` (see `symbols.md` for shared conventions).
 - **`adj_close`** — close adjusted for splits **and** dividends (total-return series). All return and indicator calculations in `analysis.db` use this.
 - **`volume`** — shares traded, split-adjusted (scaled up for later splits). `close × volume` is the real dollar volume that day.
 - **`dividends`** — cash dividend per share with its ex-date on this row; `0` on days without one. Split-adjusted like the prices.
-- **`splits`** — split ratio on the ex-date (`4.0` = 4-for-1, `0.1` = 1-for-10 reverse); `0` on days without one.
+- **`splits`** — split ratio on the ex-date (`4.0` = 4-for-1, `0.1` = 1-for-10 reverse); `0` on days without one. **Yahoo books spin-off price factors here too** (Becton Dickinson 1.272 on 2026-02-10, Corteva 6.665): the share count did not change. To restate share counts or per-share values, use `split_events` with `kind = 'split'`, not this column.
+
+## Table `split_events` — every split row, marked real split or spin-off factor
+
+Since 2026-12-05 (fix list §32). Written for each symbol on every fetch beside `price_flags` (`data_layer/split_events.py`); built once for the stored history by `scripts/build_split_events.py`.
+
+- **`symbol`**, **`date`**, **`ratio`** (= the `splits` value).
+- **`kind`** — `split` (the share count moved: splits, reverse splits, stock dividends, bonus issues) or `spinoff` (a price factor only).
+- **`basis`** — what decided it:
+  - **`ratio`** — a standard ratio (whole number, 1/n, 3:2, 5:4, 4:3, 5:2, 5:3, 6:5, 7:4 or an inverse), or any ratio below 0.8 (a spin-off lowers the earlier price, so its factor is above 1);
+  - **`sec_shares`** — SEC share counts filed within 200 days before and after the event: moved by about the ratio → `split`, about flat → `spinoff`;
+  - **`default`** — neither: a stock-dividend-shaped ratio (1.01-1.25 in steps of 0.01, above that in steps of 0.1) → `split`, else `spinoff`.
+- **`shares_move`** — SEC count after ÷ before, when found.
+- **Index:** `idx_split_events_symbol` on (`symbol`, `date`).
+- **Known misses:** a bank's second-step conversion exchange ratio with no SEC evidence reads as `spinoff` (Lake Shore 1.354); an event that is a reverse split and a spin-off on one day keeps one kind for the combined factor (DuPont 2019-06-03 0.4725 = 1-for-3 + Corteva).
 
 ## Table `price_flags` — known defects, one row per flagged date or range
 
@@ -39,6 +53,7 @@ Written on every fetch from the stored rows (`data_layer/price_checks.py`); a cl
   - **`gap`** — more than 31 days between two bars.
   - **`double_event`** — dividend + split on one day whose adjustment jumps > 2x (TDS 2005-05-16, 40x).
 - Thresholds: `OHLCV_PRICE_BREAK_RATIO` (10), `OHLCV_STALE_RUN_DAYS` (10).
+- **Index:** `idx_price_flags_symbol` on (`symbol`, `start_date`), created by every writer — per-symbol lookups don't scan the table.
 - **How it is used:** the analysis drops `bad_print` and `stale` bars and uses `close` for `adj_close` on `bad_adj` symbols in its 2-year window; every flag in the window is listed in `analysis.price_issues` (see `analysis.md`).
 
 ## Things to know before analysing

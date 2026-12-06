@@ -45,7 +45,7 @@ from analysis_layer import signals as signals_metrics
 from analysis_layer import (benchmark_push, ffo, health, industry_rs, labels, price_quality,
                             sector_index, strength)
 from config.industry_overrides import INDUSTRY_OVERRIDES
-from data_layer import price_checks
+from data_layer import price_checks, split_events
 from core.market_calendar import last_completed_session
 from analysis_layer.screen_type import classify as classify_screen_type
 
@@ -152,9 +152,14 @@ def _load_ohlcv(subset: list[str] | None = None) -> dict[str, pd.DataFrame]:
                                      f"WHERE dividends > 0{sub_sql} ORDER BY symbol, date",
                                      sub_params)
                             if "dividends" in have else pd.DataFrame())
-        out["splits"] = (db.query("SELECT symbol, date, splits FROM ohlcv "
-                                  f"WHERE splits != 0 AND splits != 1{sub_sql} "
-                                  "ORDER BY symbol, date", sub_params)
+        # Real splits only — spin-off price factors are left out (fix list §32,
+        # data_layer/split_events.py). Falls back to the raw column on a database
+        # whose OHLCV hasn't been fetched since that table shipped.
+        real = split_events.load_real(db, where_sql=sub_sql, params=sub_params)
+        out["splits"] = (real if real is not None
+                         else db.query("SELECT symbol, date, splits FROM ohlcv "
+                                       f"WHERE splits != 0 AND splits != 1{sub_sql} "
+                                       "ORDER BY symbol, date", sub_params)
                          if "splits" in have else pd.DataFrame())
         first_where = f" WHERE {sub_clause}" if sub_clause else ""
         out["ohlcv_first_date"] = db.query(

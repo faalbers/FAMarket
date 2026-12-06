@@ -68,6 +68,7 @@ import pandas as pd
 from config import settings
 from core.database import Database
 from core.logging_config import get_logger
+from data_layer import split_events
 
 log = get_logger("analysis")
 
@@ -454,6 +455,14 @@ def _split_events(symbols) -> dict[str, list[tuple[pd.Timestamp, float]]]:
     """
     out: dict[str, list[tuple[pd.Timestamp, float]]] = {}
     with Database(settings.OHLCV_DB) as db:
+        # Real splits only: a spin-off price factor never changed the share count
+        # (fix list §32 — BDX's 1.272 put its older counts 27% too high).
+        real = split_events.load_real(db, symbols=list(symbols))
+        if real is not None:
+            for sym, g in real.groupby("symbol", sort=False):
+                out[sym] = sorted((pd.Timestamp(d), float(r))
+                                  for d, r in zip(g["date"], g["splits"]))
+            return out
         for chunk in _chunked(symbols):
             ph = ",".join("?" * len(chunk))
             df = db.query(

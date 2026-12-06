@@ -86,7 +86,7 @@ def stale_by_max_date(
     }
 
 
-def financials_not_due(candidates: list[str]) -> set[str]:
+def financials_not_due(candidates: list[str], source: str = "yfinance") -> set[str]:
     """Candidates whose NEXT financial statement cannot exist yet (due-date gate).
 
     The inverse of financials_stale: a statement cycle is ~91 days (quarterly) /
@@ -95,6 +95,13 @@ def financials_not_due(candidates: list[str]) -> set[str]:
     — fetching it would be guaranteed to find nothing new. It comes due again by
     itself once the window passes (deferral, not abandonment). Symbols with no
     stored financials are always due.
+
+    Only the calling source's own rows count (fix list §30, 2026-12-05). Since
+    2026-11 the EDGAR refresh adds each new SEC quarter as soon as it is filed,
+    where Yahoo doesn't have it yet; counting those made Yahoo look current, so
+    3,543 companies' Yahoo statements went unfetched from June to December
+    (Monster: SEC quarters to 2026-09-30, Yahoo's stuck at 2026-03-31 and on the
+    pre-split share basis).
     """
     cand = set(candidates)
     lag = settings.FINANCIALS_REPORT_LAG_DAYS
@@ -104,7 +111,8 @@ def financials_not_due(candidates: list[str]) -> set[str]:
         if not db.table_exists("financials"):
             return set()
         rows = db.query(
-            "SELECT symbol, freq, MAX(period_end) d FROM financials GROUP BY symbol, freq"
+            "SELECT symbol, freq, MAX(period_end) d FROM financials "
+            "WHERE source = ? GROUP BY symbol, freq", [source]
         )
     latest: dict[str, dict[str, object]] = {}
     for s, freq, d in rows.itertuples(index=False, name=None):
@@ -130,6 +138,33 @@ def financials_not_due(candidates: list[str]) -> set[str]:
 # Earnings-history quarter ends are real fiscal dates (AAPL 2026-09-27); stored
 # quarters are snapped to month-end — this slack keeps them from looking "newer".
 _REPORTED_QUARTER_SLACK_DAYS = 20
+
+
+def split_since_fetch(candidates, last_fetched: dict[str, date]) -> set[str]:
+    """Candidates with a real split after their last fetch (fix list §30).
+
+    Yahoo restates a company's statement share counts and per-share values for a
+    split only in a response fetched after it; rows fetched before stay on the old
+    basis (Monster 2-for-1 on 2026-08-11: FY2025 984M diluted shares vs 1,958M
+    outstanding). Such a symbol is due whatever the filing cycle says. Real splits
+    only — a spin-off factor changes no count (`data_layer/split_events.py`).
+    Symbols never fetched are left to the other gates.
+    """
+    from data_layer import split_events   # local: data_layer imports staleness early
+
+    cand = {s for s in candidates if s in last_fetched}
+    if not cand:
+        return set()
+    with Database(settings.OHLCV_DB) as db:
+        ev = split_events.load_real(db, symbols=sorted(cand))
+    if ev is None or ev.empty:
+        return set()
+    today = date.today()
+    out = set()
+    for s, d in zip(ev["symbol"], pd.to_datetime(ev["date"]).dt.date):
+        if last_fetched[s] <= d <= today:   # a fetch on the ex-date may predate the restatement
+            out.add(s)
+    return out
 
 
 def _newest_reported_quarters(candidates: set[str]) -> dict[str, date]:
