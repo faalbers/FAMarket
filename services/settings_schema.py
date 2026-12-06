@@ -37,6 +37,7 @@ HELP: dict[str, str] = {
     "PEAK_PROMINENCE": "Minimum prominence (as a fraction of price) for find_peaks to count a swing high/low.",
     "PEAK_DISTANCE": "Minimum spacing (trading days) between two detected peaks.",
     "GROWTH_TREND_YEARS": "Recent annual points used for the growth trend-quality stats (R², residual volatility, CV).",
+    "PRE_REVENUE_SHARE": "Leading years with revenue under this share of the newest year's are left out of revenue growth and margin statistics (pre-launch years).",
     "FETCH_LOCK_DAYS": "After a successful fetch, skip that symbol+fetcher for this many days.",
     "DEFAULT_BATCH_SIZE": "Rows fetched/committed per batch for batched APIs (some APIs override this in code).",
     "OHLCV_REPAIR_ENABLED": "When a symbol's adjusted prices come back broken (negative, or above the close), re-fetch it with yfinance's price repair and keep the result only if it is clean and keeps every dividend. Extra requests stay within the rate limit.",
@@ -218,6 +219,7 @@ def sections() -> list[dict[str, Any]]:
                 _field("PEAK_PROMINENCE", "Prominence", "float", lo=0.0, hi=1.0, step=0.005, group="Peak detection"),
                 _field("PEAK_DISTANCE", "Min distance (days)", "int", lo=1, hi=250, group="Peak detection"),
                 _field("GROWTH_TREND_YEARS", "Trend window (years)", "int", lo=2, hi=30, group="Growth trend"),
+                _field("PRE_REVENUE_SHARE", "Pre-launch revenue share", "float", lo=0.0, hi=0.5, step=0.01, group="Growth trend"),
             ],
         },
         {

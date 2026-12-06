@@ -296,11 +296,17 @@ def _mreit(tab: pd.DataFrame, dividends: pd.Series | None, splits: pd.Series | N
 
 
 def _margins(tab: pd.DataFrame, field: str) -> tuple[np.ndarray, np.ndarray]:
-    """(fractional years, margin %) of the years with `field` and revenue > 0.
+    """(fractional years, margin %) of the years with `field` and revenue > 0, from
+    the first year with revenue >= PRE_REVENUE_SHARE of the newest year's (pre-launch
+    years left out: Rivian 2021's $55M gave a margin of -8,000%).
     numpy, not pandas: the pandas version was most of `assess`'s 3 ms a symbol."""
     v = tab[field].to_numpy()
     rev = tab["total_revenue"].to_numpy()
     ok = ~np.isnan(v) & (rev > 0)
+    known = np.flatnonzero(~np.isnan(rev))
+    if len(known) and rev[known[-1]] > 0:
+        started = known[rev[known] >= settings.PRE_REVENUE_SHARE * rev[known[-1]]]
+        ok &= np.arange(len(rev)) >= (started[0] if len(started) else len(rev))
     if not ok.any():
         return np.empty(0), np.empty(0)
     return M.fractional_years(tab.index[ok]), v[ok] / rev[ok] * 100

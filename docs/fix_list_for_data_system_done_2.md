@@ -262,7 +262,7 @@ The review's check found 216 SEC years at 73 listed companies ($2B+) with net in
 
 - **Pre-revenue years now in the window:** IONQ and RIVN have a ~$0 revenue year (2020) in their last 6 years, so their revenue trend is NULL (the trend needs every point > 0). RIVN's growth score and overall score turn NULL (under half its growth inputs left), and its `op_margin_std` becomes 3,355 (2021: 55M revenue against large losses). Possible follow-up: start trends and margin statistics at the first year with meaningful revenue.
 - **Sub-line fills within 25%:** Harley-Davidson's Q4 2012-15 from `SalesRevenueGoodsNet` (motorcycles only, ~15% under total).
-- **Exelon FY2019** revenue 16.7B from a new SEC filing (Yahoo-era total ~34B): not this change; to look at.
+- **Exelon FY2019** revenue 16.7B from a new SEC filing: not this change — see Round 28 (restated years after a separation).
 - **Takes effect** at the next full analysis run.
 
 ## Round 26 — §27 growth trend over the last 6 rows, not the last 6 years (2026-12-06)
@@ -343,3 +343,33 @@ Read-only `build_map` on the current data (prices as of 2026-12-04), compared wi
 - **A sector SPDR can win as an industry fund** when its holdings qualify: XLU for Utilities - Regulated Electric (84%), XLB for Specialty Chemicals (49%). It is then marked `industry`.
 - **Only the top 10 holdings:** an ETF without stored holdings qualifies nowhere. New ETFs get them at their next quotes fetch.
 - **Takes effect at the next full analysis run** (the map is rebuilt on full runs only).
+
+## Round 28 — follow-ups to rounds 25-27 (2026-12-06)
+
+Three items left open above; the user asked for them.
+
+### Pre-launch years in revenue trends and margin statistics — Fixed
+
+- **The cause:** §26 brought back early SEC years. For companies that launched recently these are ~$0 years: IonQ 2020 $0, Rivian 2021 $55M beside $5.4B. A trend needs every point > 0, so IonQ's and Rivian's revenue trends turned NULL; Rivian's growth and overall scores went NULL too (under half its growth inputs left), and its `op_margin_std` became 3,355 (a −8,000% margin).
+- **Fixed:** leading years with revenue under `settings.PRE_REVENUE_SHARE` (2%) of the newest year's are left out of the revenue growth stats (`metrics.revenue_started`: CAGRs, trend, vol, tau) and the margin statistics (`health._margins`: `op_margin_std`, `margin_peak`, `margin_vs_normal`). Only leading years: a later collapse (Carnival 2021, 7%) stays. On the Settings page under Growth trend.
+- **Why 2%, not 5%:** at 5% real fast growers lost their 5-year growth (Credo, $19B: first year ~4.5% of today's).
+- **Checked** (read-only subset build, 417 companies, 0% vs 2%; same data):
+  - IonQ: revenue trend NULL → 112%, overall 37.1 → 47.6. Rivian: NULL → 28.8%, overall NULL → 49.0. Satellogic: NULL → 43.1%.
+  - `op_margin_std` from pre-launch margins: XPeng 6,155 → 53.9, PECO 260 → 15.7, Ultragenyx 58,589 → 224.5, Collegium 1,735 → 93.3.
+  - ImmunityBio: trend 159% → NULL, overall → NULL — correct: $0-2M until its 2024 launch, so only 2 real years are left.
+  - TCBI `revenue_cagr_5y` 90.7% → NULL (from a mis-tagged ~0.0004B 2011 year).
+  - 12 of 417 companies change; overall score > 2 points: 1; to NULL 1, from NULL 2.
+- Docs: `databases/analysis.md`.
+
+### Regional Banks benchmark — Fixed by hand
+
+- **The cause:** Round 27, Left open — the pick was DFNL (an active financials fund, 31% regional banks).
+- **Fixed:** `settings.INDUSTRY_BENCHMARK_OVERRIDES = {"Banks - Regional": "KRE"}`. `build_map` uses the override when the ETF has 3 years of prices (else logs a warning and keeps the pick); the automatic pick moves to `runner_up`. New map column `override` (0/1). The `industry_etf_fit` hint now describes the holdings test and the override.
+- **Checked** (read-only `build_map`): Banks - Regional → KRE (corr 0.69, 100% regional banks, `override` 1, runner-up DFNL 0.819); no other industry changed.
+
+### Exelon FY2019 revenue — looked at, not changed
+
+- **What:** after the §26 re-fetch Exelon's FY2019 revenue reads 16.7B (was 34.4B). Not from this change (old and new code agree on today's SEC facts).
+- **The cause:** Exelon spun off Constellation (power generation) in 2022 and restated its earlier years to the utilities alone. Its SEC history is now mixed: 2014-18 whole company (27-36B), 2019-21 utilities (16.7-17.9B), then Yahoo 2022+ (19-24B, utilities). The 2020-21 restatement was already stored before; a newer filing added 2019.
+- **Effect:** the 6-year window (2020-25) is all utilities, so the revenue trend is consistent. The 12-year per-share revenue growth (`revenue_ps_growth_long`) crosses the break and is understated.
+- **Left open — a possible new rule:** find years an SEC filing restated (latest value far from the first-filed one) and drop the older years still on the old basis. The same pattern as WDC at the seam, but inside the SEC history; it needs SEC re-reads to measure how many companies it touches.

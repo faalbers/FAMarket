@@ -189,7 +189,8 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
     start = end - pd.DateOffset(years=3)
     members = _members(df)
     cands = _candidates(df, quotes)
-    syms = sorted(set().union(*members.values(), cands, SECTOR_SPDR.values()))
+    syms = sorted(set().union(*members.values(), cands, SECTOR_SPDR.values(),
+                              settings.INDUSTRY_BENCHMARK_OVERRIDES.values()))
     px, _, _ = _deep_panels(syms, start - pd.Timedelta(days=_NEAR_DAYS), "adj_close")
     px = px[(px.index >= start) & (px.index <= end)]
     r = px.pct_change(fill_method=None).iloc[1:]
@@ -209,7 +210,8 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
                    benchmark_corr=np.nan, spdr=spdr, spdr_corr=np.nan,
                    runner_up=None, runner_up_corr=np.nan,
                    n_members=len(mem), members=",".join(mem),
-                   n_qualified=0, benchmark_holdings_share=np.nan)
+                   n_qualified=0, benchmark_holdings_share=np.nan, override=0)
+        yard = None
         qualified = shares[ind][shares[ind] >= MIN_HOLDINGS_SHARE] if ind in shares else pd.Series(dtype=float)
         row["n_qualified"] = len(qualified)
         if len(mem) >= MIN_MEMBERS and not C.empty:
@@ -231,6 +233,18 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
                 if bc >= MIN_CORR:
                     row.update(benchmark=best, fit="industry", benchmark_corr=bc,
                                benchmark_holdings_share=round(float(qualified[best]), 3))
+            forced = settings.INDUSTRY_BENCHMARK_OVERRIDES.get(ind)
+            if forced and forced != row["benchmark"]:
+                if forced in r.columns and bool(full.get(forced, False)):
+                    if row["fit"] == "industry":
+                        row["runner_up"], row["runner_up_corr"] = row["benchmark"], row["benchmark_corr"]
+                    share = shares.get(ind, pd.Series(dtype=float)).get(forced, np.nan)
+                    row.update(benchmark=forced, fit="industry", override=1,
+                               benchmark_corr=float(yard.corr(r[forced])) if yard is not None else np.nan,
+                               benchmark_holdings_share=round(float(share), 3))
+                else:
+                    log.warning("Industry benchmarks — override %s for %s has no 3-year price "
+                                "history; the pick stands", forced, ind)
         rows.append(row)
     m = pd.DataFrame(rows)
     for c in ("benchmark_corr", "spdr_corr", "runner_up_corr"):

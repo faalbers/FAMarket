@@ -17,6 +17,7 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
 - **`sector`, `industry`**, **`benchmark`** (the ETF used), **`fit`** — `industry` (an industry / theme ETF qualified) or `sector` (fallback to the sector SPDR, a weak fit).
 - **`benchmark_corr`** — daily-return correlation of `benchmark` with the yardstick over 3 years; **`spdr`, `spdr_corr`** — the same for the sector SPDR; **`runner_up`, `runner_up_corr`** — the next-best ETF.
 - **`n_members`, `members`** — the yardstick basket (comma-joined symbols).
+- **`override`** — 1 when `benchmark` was set by hand (`settings.INDUSTRY_BENCHMARK_OVERRIDES`; since 2026-12-06: Banks - Regional → KRE, corr 0.69; the automatic pick, DFNL, is kept as `runner_up`). The override applies only when the ETF has 3 years of prices.
 - **`n_qualified`** — ETFs that passed the holdings test for this industry; **`benchmark_holdings_share`** — the picked ETF's share (0-1) in the industry (NULL for a sector SPDR fallback). Since 2026-12-06.
 - **`previous_benchmark`** — the last build's ETF when it changed, else NULL. **`prices_as_of`**, **`built_at`**.
 - **The rule:**
@@ -29,7 +30,7 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
   - **Pick:** highest correlation among qualified ETFs; it needs 0.70+, else the sector SPDR. ETFs within 0.01 of the best tie; the longest price history wins. (The old "0.05+ above the SPDR" rule is gone: the holdings test now does its job.)
   - **Known limits:**
     - Only Yahoo's top 10 holdings; an equal-weight fund's top 10 are ~12% of it (KRE).
-    - Correlation favours funds holding the yardstick's large caps: Banks - Regional → DFNL (an active financials fund, 31% regional banks), not KRE / IAT (100%). Yahoo has no active / passive flag.
+    - Correlation favours funds holding the yardstick's large caps: Banks - Regional picked DFNL (an active financials fund, 31% regional banks), not KRE / IAT (100%); Yahoo has no active / passive flag. Fixed by hand with an override (KRE).
     - A sector SPDR can qualify as an industry fund (XLU for Utilities - Regulated Electric, 84%); it is then marked `industry`.
     - Holdings arrive with the quotes fetch: ETFs without stored holdings qualify nowhere.
   - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`. 2026-12-06 test build with the holdings test: 57 `industry`, 89 `sector`.
@@ -87,7 +88,7 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
 - **`roic_vs_wacc`** — ROIC − WACC (pp); > 0 = creating value. **`roic_vs_wacc_5y`** — median annual ROIC of the last 5 years − today's WACC. **`roic_trend_3y`** — 3-year change in annual ROIC (pp). All standard only.
 - **`ocf_to_ni_3y`**, **`ocf_to_ni_5y`** (standard only) — average operating cash flow / net income over the last 3 / 5 fiscal years, in percent. Loss years and years above 500% are excluded; needs 2+ years. ~100%+ = earnings backed by cash.
 - **`gross_margin_trend_3y`**, **`operating_margin_trend_3y`** — change in annual margin over ~3 years (pp).
-- **`op_margin_std`** (points) — standard deviation of the yearly operating margin over the last 5-10 fiscal years (needs 5). Lower = steadier.
+- **`op_margin_std`** (points) — standard deviation of the yearly operating margin over the last 5-10 fiscal years (needs 5). Lower = steadier. Pre-launch years are left out (since 2026-12-06; see `<x>_growth_trend`): margin statistics (`op_margin_std`, `margin_peak`, `margin_vs_normal`) start at the first year with revenue ≥ 2% of the newest year's (Rivian 2021: $55M revenue, a −8,000% margin).
 - **`margin_vs_normal`** (points) — latest yearly operating margin minus the median of up to 10 earlier years (pre-tax margin when operating income has < 5 earlier years). Ordinary companies, utilities, telecoms.
 - **`margin_peak`** (0/1) — cyclical peak: margin − normal > 15 points, margin > 1.5 × normal, and margin > 15 points above the Theil-Sen trend line through the earlier years. 0 when the normal is ≤ 0 (a turnaround, not a peak). The review's test: ~29% of the gap was given back within 2 years.
 
@@ -122,7 +123,7 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
 Four series — **revenue**, **eps** (diluted EPS on today's split basis: each row's basis is tested against its implied share count, net income ÷ EPS, since stored rows mix bases; a year with no reported EPS is filled with net income ÷ diluted average shares on the same basis test, since 2026-11-15), **fcf** (annual operating cash flow + capex), **book_value** (stockholders' equity) — each get:
 
 - **`<x>_cagr_1y / _3y / _5y`** — compound annual growth (%) from the annual value ~N years back to the latest. NULL if either end is ≤ 0 or no point that far back.
-- **`<x>_growth_trend`** — robust annual growth (%): Theil-Sen slope (median of pairwise slopes) of ln(value) over the last up to 6 annual points on their real dates, within 5.5 years of the newest (since 2026-12-06, fix list §27: with years missing the last 6 rows had reached back a decade — TCBI's 2009-11 SEC revenue beside 2022-25 gave 77%/yr); ≥ 4 points, all > 0. A first year that is an outlier (> 4 × the robust spread) is dropped once (the FY2020 trough). Since 2026-11-14; was an ordinary least-squares fit over 5 points.
+- **`<x>_growth_trend`** — robust annual growth (%): Theil-Sen slope (median of pairwise slopes) of ln(value) over the last up to 6 annual points on their real dates, within 5.5 years of the newest (since 2026-12-06, fix list §27: with years missing the last 6 rows had reached back a decade — TCBI's 2009-11 SEC revenue beside 2022-25 gave 77%/yr); ≥ 4 points, all > 0. A first year that is an outlier (> 4 × the robust spread) is dropped once (the FY2020 trough). Since 2026-11-14; was an ordinary least-squares fit over 5 points. **Revenue: pre-launch years left out** (since 2026-12-06, `PRE_REVENUE_SHARE` = 2%): leading years with revenue under 2% of the newest year's are dropped before `revenue_cagr_*` and the revenue trend stats — IonQ 2020 $0 and Rivian 2021 $55M had made the trend NULL (a point ≤ 0) or a growth rate from ~0. Only leading years: a later collapse (Carnival 2021) stays. ImmunityBio: $0-2M until 2024, so too few years left → NULL.
 - **`<x>_growth_vol`** — steadiness: 1.4826 × the median absolute residual around that line, % (lower = steadier). Series with a loss year are fitted on value ÷ median |value|.
 - **`<x>_growth_tau`** — direction consistency, Kendall's tau of value vs time, −1 to 1 (+1 = up every year). Replaced `_growth_r2` and `_growth_cv` on 2026-11-14.
 - Known limit: a two-year trough is not dropped — airlines keep a ~30%/yr post-COVID recovery "trend" (with a ~30% steadiness spread) until the window moves past 2021.

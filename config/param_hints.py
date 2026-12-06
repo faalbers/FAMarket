@@ -2233,9 +2233,10 @@ PARAM_HINTS.update({
         "name": "Industry benchmark fit",
         "category": "Classification",
         "unit": "",
-        "what_it_is": "industry = an industry or theme ETF follows the industry well "
-                      "(correlation 0.70+ and 0.05+ above the sector fund). sector = none "
-                      "did, so the sector SPDR is used (a weak fit).",
+        "what_it_is": "industry = an industry or theme ETF holds the industry (30%+ of its "
+                      "top holdings) and follows it well (correlation 0.70+), or was set by "
+                      "hand (Banks - Regional: KRE). sector = none did, so the sector SPDR "
+                      "is used (a weak fit).",
         "how_to_use": [
             "Filter = industry for the cleanest RS vs industry readings.",
         ],

@@ -355,6 +355,11 @@ GROWTH_WINDOWS_YEARS: tuple[int, ...] = (1, 3, 5)
 # series is truncated to its last N years so the consistency measure reflects
 # recent behaviour rather than deep EDGAR history.
 GROWTH_TREND_YEARS: int = 5
+# Pre-launch years (2026-12-06): leading years whose revenue is under this share of
+# the newest year's are left out of the revenue growth stats and the margin
+# statistics — a growth rate from ~0 means nothing (IonQ 2020 $0, Rivian 2021 $55M
+# beside $5.4B). Only LEADING years: a later collapse (Carnival 2021, 7%) stays.
+PRE_REVENUE_SHARE: float = 0.02
 
 # Sector / sub-industry index (analysis_layer/sector_index.py) — daily base-100
 # level series per Yahoo sector and 'sector | industry', SPDR Select Sector formula.
@@ -726,6 +731,13 @@ CATEGORY_METRIC_WEIGHTS: dict[str, dict[str, float]] = {
 # NULL below RS_RANK_MIN_HISTORY_DAYS of price history.
 RS_RANK_QUARTER_DAYS: int = 63                          # ~3 trading months
 RS_RANK_WEIGHTS: tuple[float, ...] = (0.4, 0.2, 0.2, 0.2)  # newest -> oldest quarter
+
+# Industry benchmark ETF overrides (analysis_layer/industry_rs.py), {industry: ETF}.
+# Used instead of the holdings + correlation pick when the ETF has 3 years of
+# prices. Banks - Regional (2026-12-06): the pick was DFNL, an actively run
+# financials fund 31% in regional banks, because the yardstick's big regional banks
+# move with its big-bank holdings; KRE holds only regional banks.
+INDUSTRY_BENCHMARK_OVERRIDES: dict[str, str] = {"Banks - Regional": "KRE"}
 
 # orphan_score (expansion idea, Topic 1): "neglected firm effect" candidates —
 # growth_score carried through only for under-covered, still-solvent stocks.

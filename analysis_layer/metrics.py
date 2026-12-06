@@ -380,6 +380,16 @@ def trend_window(s, points: int | None = None):
     return s[t >= t[-1] - (n - 1) - 0.5]
 
 
+def revenue_started(s: pd.Series) -> pd.Series:
+    """`s` (annual revenue, oldest first) without its LEADING pre-launch years: those
+    under `PRE_REVENUE_SHARE` of the newest year's revenue (or <= 0). Later dips stay."""
+    v = s.dropna()
+    if v.empty or not v.iloc[-1] > 0:
+        return v
+    started = (v >= settings.PRE_REVENUE_SHARE * v.iloc[-1]).to_numpy().argmax()
+    return v.iloc[started:]
+
+
 def robust_trend(s: pd.Series, max_points: int | None = None) -> tuple[float, float, float, float, float]:
     """(steadiness %, direction tau, trend growth %/yr, growth low %, growth high %)
     over the last ~6 years (`max_points` overrides: the growth phase label reads
@@ -946,7 +956,8 @@ def compute(
     # -- growth ------------------------------------------------------------- #
     pf = P.prepare(fin)
     eps_a, eps_q = eps_current_basis([pf.annual, pf.quarterly], splits, shares)
-    m.update(_growth_block("revenue", P.annual(fin, "total_revenue"), P.quarterly(fin, "total_revenue")))
+    m.update(_growth_block("revenue", revenue_started(P.annual(fin, "total_revenue")),
+                           P.quarterly(fin, "total_revenue")))
     m.update(_growth_block("eps", eps_a, eps_q))
     m.update(_growth_block("fcf", fcf_annual(fin), P.quarterly(fin, "free_cash_flow")))
     m.update(_growth_block("book_value", P.annual(fin, "stockholders_equity"), P.quarterly(fin, "stockholders_equity")))
