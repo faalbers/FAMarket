@@ -17,10 +17,21 @@ runs reuse the stored map.
     (no style, size, leveraged or inverse funds), plus uncategorised ones whose
     name doesn't mark an option-income, leveraged or broad fund; $50M+ in
     assets, 3 years of prices.
-  * Pick: the best daily-return correlation with the yardstick. It needs 0.70+
-    and 0.05+ above the sector SPDR, else the sector SPDR is used, marked as a
-    weak fit ("sector"). ETFs within 0.01 of the best count as a tie; the
-    longest price history wins (SOXX over the newer SOXQ).
+  * Qualified by holdings (fix list §31, 2026-12-06): an ETF can be an
+    industry's benchmark only when >= 30% of its classified top-holdings weight
+    (quotes.db `fund_holdings`, Yahoo's top 10) is in that industry's
+    companies; foreign listings are classified by company name (AEM.TO = AEM),
+    and an ETF with under half its top-10 weight classified qualifies nowhere.
+    Correlation alone picked unrelated funds that happened to move alike
+    (Advertising Agencies -> XSW software, Real Estate Services -> IBUY online
+    retail). Share of the top 10, not of the fund: an equal-weight fund's top
+    10 are ~12% of it (KRE). 30%, not more: theme funds span neighbouring
+    industries (PSI: 36% chip equipment, SLX: 47% steel, IYT: 45% railroads).
+  * Pick: among qualified ETFs, the best daily-return correlation with the
+    yardstick, if 0.70+; else the sector SPDR, marked as a weak fit
+    ("sector"). (The old "0.05+ above the SPDR" rule guarded against unrelated
+    funds; the holdings test does that now.) ETFs within 0.01 of the best count
+    as a tie; the longest price history wins (SOXX over the newer SOXQ).
 
 Returns come from `adj_close` at three dates read straight from ohlcv.db (the
 analysis window is only 2 years). A return is NULL when either side lacks a
@@ -36,6 +47,7 @@ Residual momentum (beta-adjusted, optional in the fix list) is left out.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 import numpy as np
@@ -44,7 +56,7 @@ import pandas as pd
 from analysis_layer.sector_index import _chunked, _deep_panels
 from config import settings
 from core.database import Database
-from data_layer import price_checks
+from data_layer import fund_holdings, price_checks
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +90,8 @@ TOP_MEMBERS = 10
 MIN_MEMBERS = 3
 DAILY_CLIP = 0.25
 MIN_CORR = 0.70
-MIN_GAIN_OVER_SPDR = 0.05
+MIN_HOLDINGS_SHARE = 0.30   # of the classified top-holdings weight in the industry's companies
+MIN_CLASSIFIED = 0.50       # ... and at least this much of the top-holdings weight classified
 TIE = 0.01
 HISTORY_COVERAGE = 0.95
 _NEAR_DAYS = 10            # an end bar may be up to this many calendar days early
@@ -119,6 +132,51 @@ def _candidates(df: pd.DataFrame, quotes: pd.DataFrame) -> list[str]:
     return q.index[ok.fillna(False)].tolist()
 
 
+_NAME_SUFFIXES = frozenset(
+    "inc incorporated corp corporation co company ltd limited plc llc lp sa ag nv se spa "
+    "asa ab oyj as kgaa tbk bhd the adr ads gdr class a b c ordinary shares share sub voting "
+    "common stock registered reg holdings holding group".split())
+
+
+def _name_key(name) -> str:
+    """Company name -> matching key: lowercase words, legal-form / share-class
+    words dropped ("Barrick Mining Corp" = "Barrick Mining Corporation")."""
+    words = re.sub(r"[^a-z0-9 ]", " ", str(name).lower().split("(")[0].split("/")[0]).split()
+    return " ".join(w for w in words if w not in _NAME_SUFFIXES)
+
+
+def _holdings_shares(df: pd.DataFrame, etfs: list[str]) -> dict[str, pd.Series]:
+    """{industry: Series(etf -> share of the ETF's CLASSIFIED top-holdings weight in
+    that industry's companies)}.
+
+    A holding is classified by its ticker when it is in our universe, else by its
+    company name (a foreign listing: AEM.TO = Agnico Eagle = AEM; matched only when
+    every company of that name has one industry). An ETF whose classified holdings
+    are under half of its top-holdings weight qualifies nowhere (too little known).
+    ETFs without stored holdings qualify nowhere."""
+    with Database(settings.QUOTES_DB) as db:
+        h = fund_holdings.load(db, etfs)
+    if h.empty:
+        log.warning("Industry benchmarks — no fund holdings stored: every industry falls back "
+                    "to its sector SPDR (scripts/fetch_fund_holdings.py, or the next quotes fetch)")
+        return {}
+    co = df[df["company_type"].notna() & df["industry"].notna()]
+    by_symbol = co.set_index("symbol")["industry"]
+    keys = co.assign(key=co["name"].map(_name_key))
+    keys = keys[keys["key"].str.len() > 0].groupby("key")["industry"].agg(lambda s: set(s))
+    by_name = keys[keys.map(len) == 1].map(lambda s: next(iter(s)))
+    ind = h["holding"].map(by_symbol)
+    ind = ind.fillna(h["name"].map(_name_key).map(by_name))
+    h = h.assign(weight=pd.to_numeric(h["weight"], errors="coerce").clip(lower=0), industry=ind)
+    total = h.groupby("symbol")["weight"].sum()
+    known = h.dropna(subset=["industry"]).groupby("symbol")["weight"].sum()
+    known = known[known >= MIN_CLASSIFIED * total.reindex(known.index)]
+    by = h[h["symbol"].isin(known.index)].dropna(subset=["industry"])
+    by = by.groupby(["industry", "symbol"])["weight"].sum()
+    share = (by / known.reindex(by.index.get_level_values("symbol")).to_numpy()).dropna()
+    return {str(i): s.droplevel("industry") for i, s in share.groupby(level="industry")}
+
+
 def _sector_of(df: pd.DataFrame) -> dict[str, str]:
     co = df[df["company_type"].notna() & df["industry"].notna() & df["sector"].notna()]
     return co.groupby("industry")["sector"].agg(lambda s: s.mode().iloc[0]).to_dict()
@@ -141,6 +199,7 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
     C = r[cand_ok]
     first_trade = {s: pd.Timestamp(first_date_by[s]) for s in cand_ok
                    if first_date_by.get(s) is not None and pd.notna(first_date_by.get(s))}
+    shares = _holdings_shares(df, cand_ok)
 
     rows = []
     for ind, sec in sorted(_sector_of(df).items()):
@@ -149,14 +208,18 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
         row = dict(sector=sec, industry=ind, benchmark=spdr, fit="sector",
                    benchmark_corr=np.nan, spdr=spdr, spdr_corr=np.nan,
                    runner_up=None, runner_up_corr=np.nan,
-                   n_members=len(mem), members=",".join(mem))
+                   n_members=len(mem), members=",".join(mem),
+                   n_qualified=0, benchmark_holdings_share=np.nan)
+        qualified = shares[ind][shares[ind] >= MIN_HOLDINGS_SHARE] if ind in shares else pd.Series(dtype=float)
+        row["n_qualified"] = len(qualified)
         if len(mem) >= MIN_MEMBERS and not C.empty:
             yard = r[mem].clip(-DAILY_CLIP, DAILY_CLIP).mean(axis=1, skipna=True)
             sc = yard.corr(r[spdr]) if spdr in r.columns else np.nan
             row["spdr_corr"] = sc
             if spdr is not None:
                 row["benchmark_corr"] = sc
-            cs = C.corrwith(yard).dropna().sort_values(ascending=False)
+            cs = C[[c for c in C.columns if c in qualified.index]].corrwith(yard).dropna()
+            cs = cs.sort_values(ascending=False)
             if len(cs):
                 # near-ties: the longest price history wins
                 tied = cs[cs >= cs.iloc[0] - TIE]
@@ -165,9 +228,9 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
                 rest = cs.drop(best)
                 if len(rest):
                     row["runner_up"], row["runner_up_corr"] = rest.index[0], float(rest.iloc[0])
-                floor = MIN_CORR if pd.isna(sc) else max(MIN_CORR, sc + MIN_GAIN_OVER_SPDR)
-                if bc >= floor:
-                    row.update(benchmark=best, fit="industry", benchmark_corr=bc)
+                if bc >= MIN_CORR:
+                    row.update(benchmark=best, fit="industry", benchmark_corr=bc,
+                               benchmark_holdings_share=round(float(qualified[best]), 3))
         rows.append(row)
     m = pd.DataFrame(rows)
     for c in ("benchmark_corr", "spdr_corr", "runner_up_corr"):

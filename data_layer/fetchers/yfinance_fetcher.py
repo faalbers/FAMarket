@@ -62,7 +62,7 @@ import pandas as pd
 from config import settings, type_map
 from core.database import Database
 from core.market_calendar import last_completed_session
-from data_layer import fetch_status, price_checks, split_events, staleness
+from data_layer import fetch_status, fund_holdings, price_checks, split_events, staleness
 from data_layer.cleaning_rules import (
     clean_estimates,
     clean_financials,
@@ -123,6 +123,10 @@ class YFinanceQuotes(BaseFetcher):
     write_mode = "upsert"
     upsert_key = "symbol"
 
+    def __init__(self, batch_size: int | None = None) -> None:
+        super().__init__(batch_size)
+        self._holdings: dict[str, pd.DataFrame] = {}   # ETF -> top holdings, until _write
+
     def fetch_one(self, symbol: str) -> pd.DataFrame | None:
         import yfinance as yf
 
@@ -132,7 +136,19 @@ class YFinanceQuotes(BaseFetcher):
         if row is None:
             return None
         df = _enrich_quote(symbol, pd.DataFrame([row]), info, ticker)
+        if (info.get("quoteType") or "").upper() == "ETF":
+            # same cached fund request as fund_overview: no extra Yahoo hit (§31)
+            h = fund_holdings.from_ticker(symbol, ticker)
+            if h is not None:
+                self._holdings[symbol] = h
         return clean_quotes(df)[0]
+
+    def _write(self, db: Database, rows: pd.DataFrame) -> None:
+        """Upsert the quotes, then replace the batch's ETFs' top holdings."""
+        super()._write(db, rows)
+        if not rows.empty and self._holdings:
+            fund_holdings.write(db, [self._holdings.pop(s) for s in rows["symbol"].unique()
+                                     if s in self._holdings])
 
 
 # yfinance quoteTypes that expose a `funds_data` block (ETFs and mutual funds).

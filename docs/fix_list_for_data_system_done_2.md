@@ -209,3 +209,137 @@ Two causes, the second one found while testing the review's fix:
   - **Refilled:** `scripts/fix_yahoo_blanked_lines.py --write` → 27,920 cells in 1,550 companies from the pre-fetch backup. Only cells empty now with a value before on the same row; nothing overwritten. Backup `2026-12-06_08-20-47_fix_yahoo_blanked_lines`. After it: 0 cells lost vs the pre-fetch backup, and a second run finds 0.
   - **Still open:** 1,239 periods first fetched in the outage window (686 companies) have net income but no shares or EPS — no earlier value exists. `scripts/refetch_yahoo_outage.py` re-fetches them with the lock and due-date gates off. It first checks Yahoo serves the share lines again; on 2026-12-06 08:30 it still didn't (MSFT, Agilent, Abbott, Dell all without them), so it has not run yet.
   - **The analysis run of 2026-12-06 used the blanked data.** A new analysis run is needed after the re-fetch.
+
+## Round 25 — §26 SEC revenue years lost to the revenue tests (2026-12-06)
+
+**Status: Partly fixed** — 89 of the 216 lost years recovered; the rest are banks without a revenue line, definition differences and a few tags that can't be matched safely.
+
+### The cause
+
+The review's check found 216 SEC years at 73 listed companies ($2B+) with net income but no revenue, between years that have revenue. A diagnosis per year (re-running the extraction on each company's SEC facts):
+
+- **165 years: no listed revenue tag at all.** The company used another tag those years: `SalesRevenueGoodsNet` (Merck, Pfizer, Zimmer 2011-15), `RegulatedAndUnregulatedOperatingRevenue` (DTE, Xcel, NextEra), `SalesRevenueServicesNet` (ArcBest). Mostly banks otherwise.
+- **22 years: the seam test** (> 3x off Yahoo's first year, assets within 1.5x) blanked a real collapse: Carnival, Royal Caribbean, Norwegian in COVID; TAL after China's 2021 tutoring ban.
+- **17 years: the same-year test** dropped a tag that was the total early and a sub-line later (MercadoLibre's contract revenue: the total in 2019, 72% of it by 2022).
+- 2 years both tests; 10 years no SEC facts (TCBI).
+
+### Fixed
+
+- **Bridge fill** (`edgar_fetcher._bridge_revenue`): a revenue period left empty may be filled by another tag — a listed one the same-year test dropped, or one of `SalesRevenueGoodsNet`, `SalesRevenueServicesNet`, `RegulatedAndUnregulatedOperatingRevenue`, `RevenueMineralSales`, `RealEstateRevenueNet`, `ElectricUtilityRevenue`.
+  - Only when the tag agrees within 25% with the kept revenue (or Yahoo's, for years) in the nearest period on **both** sides of the gap. Agreement on one side is not enough: Entergy's `ElectricUtilityRevenue` is 0.76 of the total, Crane's pre-separation 3.4B vs Crane NXT's 1.3B.
+  - The filled value must be within 3x of those two neighbours, and a gap is a month with no revenue (see the bug below).
+- **Seam test exception:** the seam test no longer blanks a tag whose value **as first filed** for Yahoo's first year agrees with Yahoo within 25% — the jump is then real. New internal column `_rev_first` (dropped before the write).
+- **Re-fetch:** `scripts/refetch_edgar_revenue_gaps.py` (backup first; `--symbols-file` to redo a list). Targets: every company with an SEC row that has net income but no revenue — 3,304 companies.
+- Docs: `databases/financials.md` (bridge fill, seam exception, known limits).
+
+### Found while checking — two bugs in the first version, fixed and re-fetched
+
+1. **Gap by raw end date.** Harley-Davidson's 2011-12 quarters went 1.2B → 1.06M. Its good quarters are dated 03-27; a 10-K table (in thousands, tagged as dollars) dates the same quarters 03-31. The bridge saw 03-31 as a gap, and the month-end merge then overwrote the good value. Fixed: gaps by month, plus the 3x neighbour check. The 302 companies that had fills were re-fetched.
+2. **Seam exception too broad.** The first version accepted agreement with Yahoo in **any** shared year. WDC's 2025 report restated FY2023-25 to hard drives only (after the SanDisk spin-off), so the tag agreed with Yahoo — and WDC's 2017-22 SEC years (17-20B, flash included) came back beside Yahoo's 6-13B: trend 31% → −5%. Fixed: first-filed value, in Yahoo's first year (WDC's FY2023 as filed: 12.3B). Re-fetched again; 461 fills in 16 companies went back to blank (WDC; gas producers CNX, EQT; biotechs CRSP, ALLO; micro-caps), as under the old code.
+
+### Where we differ from the review
+
+- **The review:** relax the tests or add tags. Done as a bridge with a two-sided agreement check rather than adding tags to the preference list — added to the list, a sub-line tag would also fill years where it is not the total.
+- **The seam test is kept**, with a narrow exception, rather than removed: it still catches real sub-lines and restated separations.
+
+### Checked
+
+- **The review's check:** 73 companies / 216 years → **48 / 127**. Left: banks without a revenue line (TCBI, BPOP, AXP, USB, HWC, FHN …), FLG fee-only, CXT pre-separation (Crane), IBKR / JEF net-of-interest definitions, HSAI currency, AEM / ETR / KHC / TKR (a bridge tag that doesn't agree on both sides), WDC (blank by design).
+- **Diff vs the backup**, all 3,304 companies (rows `source = 'edgar'`):
+  - 3,921 revenue values filled (683 annual) in 287 companies.
+  - 119 revenue values lost and 38 changed, in 26 companies; 13 quarter rows gone. **Not from this change:** the old and new code give the same result on today's SEC facts for every one of them — they come from new or amended filings (SINT, Gaia, LTCH, KSEZ … all < $1.1B; Exelon FY2019 34.4B → 16.7B, which looks wrong and is left for a later look).
+  - Other columns: changes only from new filings (e.g. 46 net income values).
+- **Random sample** (300 companies, on the first version, before the re-fetch): only fills, no value lost or changed — it missed both bugs above, which only the full diff and the test build showed.
+- **Read-only subset test build** (302 companies with fills; old = backup financials, new = live; same code):
+  - Listed companies $2B+: 39 of 95 change. Revenue history grows (median `revenue_years` 10 → 12).
+  - Cruise lines now include COVID: Carnival `revenue_growth_trend` 22.6% → 45.4% (2020-25: 5.6B, 1.9B, 12.2B … 26.6B), Royal Caribbean 22.5% → 57.2%, Norwegian 18.5% → 65.0%. TAL 44.7% → −7.7% (FY2022 4.4B → FY2023 1.0B).
+  - DTE −4.3% → 2.2%, Xcel −3.4% → 2.8%, PFSI 18.8% → 3.6%, Blackstone 22.0% → 13.6%.
+  - `overall_score`: median change 0; > 2 points: IONQ −10.5, TAL −3.2 among listed $2B+; 21 of 294 overall (max ZSTK 20, a micro-cap).
+  - Rows outside the subset: only rank columns move.
+- **Type check:** 0 errors in `edgar_fetcher.py`.
+
+### Left open
+
+- **Pre-revenue years now in the window:** IONQ and RIVN have a ~$0 revenue year (2020) in their last 6 years, so their revenue trend is NULL (the trend needs every point > 0). RIVN's growth score and overall score turn NULL (under half its growth inputs left), and its `op_margin_std` becomes 3,355 (2021: 55M revenue against large losses). Possible follow-up: start trends and margin statistics at the first year with meaningful revenue.
+- **Sub-line fills within 25%:** Harley-Davidson's Q4 2012-15 from `SalesRevenueGoodsNet` (motorcycles only, ~15% under total).
+- **Exelon FY2019** revenue 16.7B from a new SEC filing (Yahoo-era total ~34B): not this change; to look at.
+- **Takes effect** at the next full analysis run.
+
+## Round 26 — §27 growth trend over the last 6 rows, not the last 6 years (2026-12-06)
+
+**Status: Fixed**
+
+### The cause
+
+- `robust_trend` took the last 6 annual points, whatever their dates. With years missing (old SEC rows, gaps) the 6 points reached back a decade or more: TCBI's 2009-11 SEC revenue (tagged at ~0.0004B) beside 2022-25's ~1.1B gave a "trend" of 77%/yr.
+- The review's check: 12 listed companies $2B+ with their last 6 revenue years spanning > 8 years (up to 17: AEM, LPL).
+
+### Fixed
+
+- **`metrics.trend_window(s, points)`:** the last `points` rows (default 6) that fall within `points − 1 + 0.5` years of the newest — ~6 years by date. Used by `robust_trend` (every `*_growth_trend`, and the related `_vol`, `_tau`, intrinsic-value growth inputs) and `strength.py`'s per-share growth (`revenue_ps_growth`, `tbv_ps_growth`, `bvps_growth`, `ocf_ps_growth`; the 12-year `revenue_ps_growth_long` gets an 11.5-year window).
+- Fewer than 4 points in the window → NULL, as before.
+- Docs: `databases/analysis.md` (growth trend and per-share growth wording).
+
+### Checked
+
+- **The review's 12** (`revenue_growth_trend`, old → new): TCBI 77.1 → 8.4, BPOP 11.5 → 3.5, FLG 2.7 → −5.6, AEM 20.7 → 26.2, LPL 1.9 → 0.2, ALC 3.0 → 5.5, HWC 2.9 → 4.0, HMC 6.2 → 7.5; TAL, DTE, NCLH, RCL unchanged (their 6 years are now consecutive after §26).
+- **Read-only subset test build** (the review's 12 + 400 random listed companies; old = last-6-rows window patched in, new = date window; same data):
+  - Metric changes in few companies: `revenue_growth_trend` 16, `eps_growth_trend` 9, `fcf_growth_trend` 15, `div_growth_trend` 13, `revenue_ps_growth_long` 23; median change 3-13 points.
+  - 5 EPS trends go from NULL to a value: the old window reached a far-back loss year (AEM 2013 −2.35) — the new one uses 2022-25 only (68%/yr).
+  - `overall_score`: median change 0; 5 of 411 move > 2 points (max 3.6, CIM).
+- **Type check:** 0 new errors (`metrics.py`'s 7 errors are the same at HEAD).
+
+## Round 27 — §31 industry benchmark ETFs picked by correlation alone (2026-12-06)
+
+**Status: Fixed** — by Yahoo's top-10 holdings; the threshold is applied differently from the review's (see below).
+
+### The cause
+
+- The map picked the ETF whose daily returns best followed the industry's yardstick basket, if 0.70+ and 0.05+ above the sector SPDR.
+- A fund that only moves like the industry passed: Advertising Agencies → XSW (software), Specialty Business Services → IPAY (payments), Real Estate Services → IBUY (online retail), Engineering & Construction → AIRR, Apparel Manufacturing → FXD.
+- Nothing checked what the fund actually holds.
+
+### Fixed
+
+- **New table `fund_holdings`** in `quotes.db` (`data_layer/fund_holdings.py`): `symbol, rank, holding, name, weight, fetched_at`, the top-10 holdings of each ETF.
+  - **No extra Yahoo request:** the quotes fetch already makes the fund request for `fund_overview`; `YFinanceQuotes` now also keeps its top holdings and writes them after the batch's quotes.
+  - A fund whose holdings come back empty keeps its stored rows.
+  - **Filled once now** by `scripts/fetch_fund_holdings.py` for the 431 candidate ETFs (one request each, paced at ~1 a second): 4,201 holdings for 428 ETFs; Yahoo had none for AMJB, ATMP, MLPB. New table, so no backup.
+- **Holdings test** in `analysis_layer/industry_rs.build_map`:
+  1. Each holding gets an industry: by ticker when it is in our universe, else by company name. Foreign listings: AEM.TO "Agnico Eagle Mines Ltd" → AEM, CCO.TO → Cameco (CCJ), Glencore → GLCNF. Names are compared after dropping legal-form and share-class words, and used only when every company of that name has one industry.
+  2. An ETF with under 50% of its top-10 weight classified qualifies nowhere: too little is known.
+  3. An ETF qualifies for an industry when ≥ 30% of its classified top-10 weight is in that industry.
+  4. **Pick:** highest correlation among qualified ETFs, if 0.70+; else the sector SPDR (`fit = sector`). The "0.05+ above the SPDR" rule is removed; it guarded against unrelated funds, which the holdings test now does.
+- **New map columns:** `n_qualified` (ETFs that passed for the industry), `benchmark_holdings_share` (the picked ETF's share).
+- `runner_up` is kept, now the next-best qualified ETF.
+- Docs: `databases/quotes.md` (new table), `databases/analysis.md` (the rule, columns, known limits).
+
+### Where we differ from the review
+
+- **The review:** "≥ ~30% of its weight in that industry's members". Yahoo gives only the top 10, so the share is of the top-10 weight, not of the fund. An equal-weight fund's top 10 are ~12% of it (KRE: all regional banks).
+- **Share of the classified weight**, with foreign listings matched by name. Before that, GDX (gold miners), URA (uranium) and COPX (copper) failed: most of their holdings are listed in Toronto, Sydney or London.
+- **30%, not 50%:** tried first at 50%, it threw out theme funds that span neighbouring industries: PSI (36% chip equipment, 64% chips), SLX (47% steel), IYT (45% railroads), SILJ (47% silver), XES (40% drilling).
+- **Tried and dropped — preferring "pure" funds** (≥ 80% in the industry) when one reaches 0.70. It fixed Regional Banks (→ IAT) but swapped broad funds for narrow themes: Software - Infrastructure IGV → WCBR (cybersecurity only), Biotechnology IBB → IDNA (genomics).
+- **Not used — the fund's name or category** (the review's second route): too loose to tell industries apart within a sector.
+
+### Checked
+
+Read-only `build_map` on the current data (prices as of 2026-12-04), compared with the stored map built the same day.
+
+- **The review's five examples:** Advertising Agencies → XLC, Specialty Business Services → XLI, Real Estate Services → XLRE, Apparel Manufacturing → XLY (all `sector`). Engineering & Construction → PKB (`industry`, 36% in the industry, corr 0.84) instead of AIRR.
+- **Fits:** 93 `industry` / 53 `sector` → 57 / 89. 64 of 146 industries changed benchmark.
+- **Kept, now confirmed by holdings:** GDX gold (100%), ITA aerospace (100%), JETS airlines, IBB biotech, OIH oil services, MLPX midstream (100%), REM mortgage REITs (100%), ITB home builders, IGV software infrastructure (76%), TAN solar, URA uranium, SLX steel, PSI chip equipment.
+- **Newly industry-fitted:** Semiconductors → SMH (87%; was XLK), Oil & Gas E&P → FCG (90%; was XLE), Credit Services → IPAY (63%), REIT - Specialty → SRVR (97%), Software - Application → WCLD (37%), Copper → ICOP (56%; COPX's holdings are too foreign to classify).
+- **Dropped to the sector SPDR** (no fund holds the industry): broad style or equal-weight sector funds such as FXD, FXR, RSPD, PSCI, XRT, XHB; also KIE for reinsurance / specialty insurers, IYT for trucking and freight.
+- **Relative strength** (`compute` with the old vs new map, same prices; the old map reproduces the stored values exactly):
+  - `rs_vs_industry_1y` changed for 2,978 of 6,280 companies, median 9.7 points; `rs_vs_industry_3y` for 2,698 of 5,546, median 12.3. Coverage unchanged.
+  - Companies on a sector SPDR: 2,037 → 2,836.
+  - OMC (Advertising Agencies) XSW +29.5 → XLC +44.3; CAT XLI −12.6 → VEGI −15.7; PNC IXG −0.4 → DFNL +6.0; NEM, MSFT, XOM unchanged.
+- **Type check:** 0 errors in the changed files.
+
+### Left open
+
+- **Regional Banks → DFNL** (an actively run financials fund, 31% regional banks), not KRE / IAT (100%). The yardstick is the 10 largest regional banks, which move with DFNL's big-bank holdings. Yahoo has no active / passive flag to exclude it.
+- **A sector SPDR can win as an industry fund** when its holdings qualify: XLU for Utilities - Regulated Electric (84%), XLB for Specialty Chemicals (49%). It is then marked `industry`.
+- **Only the top 10 holdings:** an ETF without stored holdings qualifies nowhere. New ETFs get them at their next quotes fetch.
+- **Takes effect at the next full analysis run** (the map is rebuilt on full runs only).

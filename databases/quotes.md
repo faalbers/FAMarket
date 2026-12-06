@@ -26,6 +26,15 @@ Join key: `symbol` (see `symbols.md` for shared conventions). Snapshot (2026-11-
 - **`fetched_at`** — UTC time this row was written.
 - **`fund_categoryName`**, **`fund_family`**, **`fund_legalType`** — ETFs and mutual funds only, from Yahoo's fund-overview block. `fund_family` is much better filled than Yahoo's `fundFamily`; prefer it.
 
+## Table `fund_holdings` — ETF top holdings (since 2026-12-06)
+
+- One row per (fund, holding): **`symbol`** (the ETF), **`rank`** (1 = largest), **`holding`** (Yahoo's ticker; foreign listings keep their exchange suffix, e.g. `AEM.TO`), **`name`**, **`weight`** (fraction of the fund, 0-1), **`fetched_at`**.
+- Source: Yahoo's fund request, the same one that fills `fund_*` above, so no extra request. ETFs only; Yahoo gives the top 10.
+- Each quotes fetch replaces an ETF's rows; when Yahoo returns none, the stored rows stay. Written by `data_layer/fund_holdings.py`.
+- First filled by `scripts/fetch_fund_holdings.py` for the 431 benchmark-candidate ETFs (2026-12-06: 428 with holdings; none for AMJB, ATMP, MLPB).
+- **Used by:** `analysis_layer/industry_rs.py`, the industry benchmark holdings test (`analysis.md`, table `industry_benchmark`).
+- **Known limits:** top 10 only, so an equal-weight fund's top 10 are a small part of it (KRE ~12%).
+
 ## Main Yahoo field groups (not exhaustive)
 
 - **Identity / profile** — `shortName`, `longName`, `displayName`, `sector`, `industry` (Yahoo's taxonomy — the sector/industry used in every other database), `country`, `city`, `website`, `longBusinessSummary`, `fullTimeEmployees`, `exchange`, `fullExchangeName`, `currency`, `financialCurrency`.

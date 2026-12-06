@@ -377,6 +377,78 @@ def _off_reference(points: dict[tuple[str, str], tuple[float, str, str]],
     return not (1 / _REFERENCE_MAX_OFF <= med <= _REFERENCE_MAX_OFF)
 
 
+# Bridge fill (fix list §26, 2026-12-06): a revenue period left empty may be filled
+# by another tag — a listed one the same-year test dropped, or one of these
+# fallbacks — when that tag agrees with the revenue actually kept in the nearest
+# period on BOTH sides of the gap. Of 216 lost SEC years at listed companies
+# >= $2B, 165 had no listed tag at all: the company used one of these for those
+# years (Merck, Kraft Heinz, Zimmer `SalesRevenueGoodsNet` 2011-15; DTE, Xcel,
+# NextEra `RegulatedAndUnregulatedOperatingRevenue`; ArcBest
+# `SalesRevenueServicesNet`). A listed tag can also be the total early and a
+# sub-line later (MercadoLibre's contract revenue: 2.3B = total in 2019, 72% of it
+# by 2022), so the same-year test dropped its good years. Requiring agreement on
+# both sides keeps sub-lines out (Entergy's `ElectricUtilityRevenue` is 0.76 of the
+# total) and a pre-separation business (Crane's 3.4B vs Crane NXT's 1.3B).
+_REVENUE_BRIDGE_TAGS = [
+    "SalesRevenueGoodsNet",
+    "SalesRevenueServicesNet",
+    "RegulatedAndUnregulatedOperatingRevenue",
+    "RevenueMineralSales",
+    "RealEstateRevenueNet",
+    "ElectricUtilityRevenue",
+]
+# A filled value must also lie within this factor of the revenue on either side of
+# the gap: the tag can agree at its ends yet carry a mis-scaled quarter in between
+# (HOG Q4 2011 1.0M beside 1.2-1.7B quarters).
+_BRIDGE_MAX_JUMP = 3.0
+
+
+def _bridge_revenue(
+    facts: dict,
+    chosen: dict[tuple[str, str], tuple[float, str, str]],
+    classify,
+    currency: str,
+    yahoo_revenue: dict[str, float] | None = None,
+) -> dict[tuple[str, str], tuple[float, str, str]]:
+    """`chosen` plus gap periods filled by a tag that agrees with the kept revenue
+    within `_REFERENCE_MAX_OFF` in the nearest same-freq period before AND after the
+    gap where both have a value. References: the original `chosen` values, and for
+    annual periods without one, Yahoo's revenue (DTE's regulated-revenue tag matches
+    Yahoo's FY2022 19.228B exactly; its old `Revenues` tag stopped in 2017)."""
+    out = dict(chosen)
+    yahoo = yahoo_revenue or {}
+
+    def ref(end: str, freq: str) -> float | None:
+        if (end, freq) in chosen:
+            return chosen[(end, freq)][0]
+        return yahoo.get(_month_end_str(end) or end) if freq == "annual" else None
+
+    for tag in FLOW_CONCEPTS["total_revenue"] + _REVENUE_BRIDGE_TAGS:
+        pts = _merge_tags(facts, "total_revenue", [tag], classify, currency)
+        for freq in ("annual", "quarterly"):
+            refs = {end: r for (end, f), (v, *_) in pts.items()
+                    if f == freq and v and v > 0 and (r := ref(end, f)) and r > 0}
+            shared = sorted(refs)
+            ok = {end for end in shared
+                  if 1 / _REFERENCE_MAX_OFF <= pts[(end, freq)][0] / refs[end] <= _REFERENCE_MAX_OFF}
+            # a gap is a MONTH with no value yet: rows are merged by month-end later,
+            # so a fill dated 03-31 beside a kept 03-27 would overwrite it (HOG
+            # 2011 quarters: a 10-K table in thousands tagged as dollars)
+            held = {(_month_end_str(e) or e) for (e, ff) in out if ff == freq}
+            for (end, f), (val, filed, _) in pts.items():
+                if f != freq or (_month_end_str(end) or end) in held or not val or val <= 0:
+                    continue
+                before = [e for e in shared if e < end]
+                after = [e for e in shared if e > end]
+                if not (before and after and before[-1] in ok and after[0] in ok):
+                    continue
+                lo, hi = sorted((refs[before[-1]], refs[after[0]]))
+                if lo / _BRIDGE_MAX_JUMP <= val <= hi * _BRIDGE_MAX_JUMP:
+                    out[(end, f)] = (val, filed, tag)
+                    held.add(_month_end_str(end) or end)
+    return out
+
+
 def _merge_tags(
     facts: dict,
     col: str,
@@ -433,6 +505,25 @@ def _merge_tags(
                 chosen[key] = (val, earliest, tag)
         claimed |= set(this_tag)
     return chosen
+
+
+def _first_filed_values(facts: dict, tag: str, classify, currency: str) -> dict[tuple[str, str], float]:
+    """{(month-end period_end, freq): value} of one revenue tag as FIRST filed —
+    before any later restatement (the seam test's exception, §26)."""
+    concept = facts.get(tag)
+    pts = _pick_unit(concept.get("units", {}), "total_revenue", currency) if concept else None
+    first: dict[tuple[str, str], tuple[str, float]] = {}
+    for pt in pts or []:
+        filed = pt.get("filed", "") or ""
+        if pt.get("val") is None or (filed and pt.get("end", "") > filed):
+            continue
+        freq = classify(pt)
+        if freq is None:
+            continue
+        key = (_month_end_str(pt["end"]) or pt["end"], freq)
+        if key not in first or filed < first[key][0]:
+            first[key] = (filed, pt["val"])
+    return {k: v for k, (_, v) in first.items()}
 
 
 def _drop_share_spikes(
@@ -604,6 +695,8 @@ def extract_financials(symbol: str, facts: dict,
     for col, tags in FLOW_CONCEPTS.items():
         m = _merge_tags(facts, col, tags, _flow_freq_checked, currency,
                         yahoo_revenue if col == "total_revenue" else None)
+        if col == "total_revenue":
+            m = _bridge_revenue(facts, m, _flow_freq_checked, currency, yahoo_revenue)
         if m:
             cols[col] = m
     for col, tags in INSTANT_CONCEPTS.items():
@@ -619,6 +712,7 @@ def extract_financials(symbol: str, facts: dict,
     # Pivot the per-column maps into one row per (period_end, freq). period_end is
     # month-end-normalized here so EDGAR shares one date grid with yfinance.
     rows: dict[tuple[str, str], dict] = {}
+    first_by_tag: dict[str, dict[tuple[str, str], float]] = {}
     for col, valmap in cols.items():
         for (end, freq), (val, filed, tag) in valmap.items():
             if col in _ALWAYS_NEGATIVE_COLS:
@@ -632,6 +726,9 @@ def extract_financials(symbol: str, facts: dict,
                 row["filed_date"] = filed
             if col == "total_revenue":
                 row["_rev_tag"] = tag
+                if tag not in first_by_tag:
+                    first_by_tag[tag] = _first_filed_values(facts, tag, _flow_freq_checked, currency)
+                row["_rev_first"] = first_by_tag[tag].get((me, freq))
 
     out = pd.DataFrame(list(rows.values()))
     out.insert(0, "symbol", symbol)
@@ -941,7 +1038,7 @@ class EDGARFinancials(BaseFetcher):
         yf_rows = self._yf_rows(db, syms)
         fin_rows = self._seam_check(fin_rows, yf_rows)
         fin_rows, owned = self._split_yf_owned(fin_rows, yf_rows)
-        fin_rows = fin_rows.drop(columns=["_rev_tag", "_currency"], errors="ignore")
+        fin_rows = fin_rows.drop(columns=["_rev_tag", "_rev_first", "_currency"], errors="ignore")
         self._delete_edgar_rows(db, syms)
         if not fin_rows.empty:
             super()._write(db, fin_rows)
@@ -1051,9 +1148,29 @@ class EDGARFinancials(BaseFetcher):
             syms,
         )
 
+    @staticmethod
+    def _tag_matches_yahoo(rows: pd.DataFrame, sym: str, tag, first_yf: pd.Series) -> bool:
+        """True when the tag's annual value AS FIRST FILED agrees with Yahoo's (within
+        `_REFERENCE_MAX_OFF`) in Yahoo's FIRST year — then it is the same line at the
+        seam, and the jump is a real change (fix list §26: Carnival FY2021 1.9B vs
+        FY2022 12.2B, the tag's first-filed 12.168 vs Yahoo's 12.169 for FY2022).
+
+        First filed, at the seam: a later restatement can make an older tag agree
+        with Yahoo after a separation (WDC's FY2023 restated to 6.3B, hard drives
+        only, after the SanDisk spin-off; as filed 12.3B), while its earlier years
+        still hold the whole old company (17-20B)."""
+        if "_rev_first" not in rows.columns:
+            return False
+        mine = rows[(rows["symbol"] == sym) & (rows["freq"] == "annual")
+                    & (rows["_rev_tag"] == tag) & (rows["period_end"] == first_yf["period_end"])]
+        v = pd.to_numeric(mine["_rev_first"], errors="coerce").dropna()
+        return bool(len(v)) and bool(
+            1 / _REFERENCE_MAX_OFF <= v.iloc[0] / first_yf["total_revenue"] <= _REFERENCE_MAX_OFF)
+
     def _seam_check(self, rows: pd.DataFrame, yf_rows: pd.DataFrame) -> pd.DataFrame:
         """NULL a company's EDGAR revenue from one tag when its last EDGAR year before
-        Yahoo's first year is > 3x off Yahoo's revenue while assets moved < 1.5x."""
+        Yahoo's first year is > 3x off Yahoo's revenue while assets moved < 1.5x —
+        unless the same tag, as first filed, agrees with Yahoo in Yahoo's first year (§26)."""
         if "total_revenue" not in rows.columns or "_rev_tag" not in rows.columns or yf_rows.empty:
             return rows
         yf_ann = yf_rows[(yf_rows["freq"] == "annual")
@@ -1075,7 +1192,7 @@ class EDGARFinancials(BaseFetcher):
             assets_ratio = last["total_assets"] / yf["total_assets"]
             rev_off = rev_ratio > self._SEAM_REVENUE_RATIO or rev_ratio < 1 / self._SEAM_REVENUE_RATIO
             assets_close = 1 / self._SEAM_ASSETS_RATIO <= assets_ratio <= self._SEAM_ASSETS_RATIO
-            if rev_off and assets_close:
+            if rev_off and assets_close and not self._tag_matches_yahoo(rows, sym, last["_rev_tag"], yf):
                 hit = (rows["symbol"] == sym) & (rows["_rev_tag"] == last["_rev_tag"])
                 rows.loc[hit, "total_revenue"] = None
                 nulled += 1

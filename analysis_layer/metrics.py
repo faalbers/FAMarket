@@ -365,6 +365,21 @@ def fractional_years(idx) -> np.ndarray:
     return np.asarray(idx, dtype=float) + 0.997  # a calendar year ends ~Dec 31
 
 
+def trend_window(s, points: int | None = None):
+    """The last `points` (default GROWTH_TREND_YEARS + 1) of `s` that fall within
+    (points - 1) + 0.5 years of the newest — the last ~6 YEARS by date, not the last
+    6 rows (fix list §27, 2026-12-06). With years missing (old SEC rows, gaps) the
+    last 6 rows reached back a decade: TCBI's 2009-11 revenue tagged at ~0.0004B
+    beside 2022-25's ~1.1B gave a 77%/yr "trend". `s` is a Series or DataFrame
+    indexed by dates (or plain years), oldest first, NaN rows already dropped."""
+    n = points or settings.GROWTH_TREND_YEARS + 1
+    s = s.iloc[-n:]
+    if len(s) == 0:
+        return s
+    t = fractional_years(s.index)
+    return s[t >= t[-1] - (n - 1) - 0.5]
+
+
 def robust_trend(s: pd.Series, max_points: int | None = None) -> tuple[float, float, float, float, float]:
     """(steadiness %, direction tau, trend growth %/yr, growth low %, growth high %)
     over the last ~6 years (`max_points` overrides: the growth phase label reads
@@ -388,7 +403,7 @@ def robust_trend(s: pd.Series, max_points: int | None = None) -> tuple[float, fl
     """
     nan = float("nan")
     nan5 = (nan, nan, nan, nan, nan)
-    s = s.dropna().iloc[-(max_points or settings.GROWTH_TREND_YEARS + 1):]
+    s = trend_window(s.dropna(), max_points)
     if len(s) < _TREND_MIN_POINTS:
         return nan5
     t = fractional_years(s.index)

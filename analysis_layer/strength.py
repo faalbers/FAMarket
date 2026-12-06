@@ -144,7 +144,7 @@ def per_share_series(values: pd.Series, shares: pd.Series, splits: pd.Series | N
             jump = float(s["n"][listed].iloc[0]) / float(s["n"][~listed].iloc[-1])
             if abs(np.log(jump)) > np.log(_LISTING_SHARE_JUMP):
                 s = s[listed]
-    s = s.iloc[-(points or settings.GROWTH_TREND_YEARS + 1):]
+    s = M.trend_window(s, points)
     if len(s) < 4:
         return None
     real = (splits[(splits > 0) & (np.abs(np.log(splits.where(splits > 0))) >= _MIN_SPLIT_LOG)]

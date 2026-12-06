@@ -17,12 +17,22 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
 - **`sector`, `industry`**, **`benchmark`** (the ETF used), **`fit`** — `industry` (an industry / theme ETF qualified) or `sector` (fallback to the sector SPDR, a weak fit).
 - **`benchmark_corr`** — daily-return correlation of `benchmark` with the yardstick over 3 years; **`spdr`, `spdr_corr`** — the same for the sector SPDR; **`runner_up`, `runner_up_corr`** — the next-best ETF.
 - **`n_members`, `members`** — the yardstick basket (comma-joined symbols).
+- **`n_qualified`** — ETFs that passed the holdings test for this industry; **`benchmark_holdings_share`** — the picked ETF's share (0-1) in the industry (NULL for a sector SPDR fallback). Since 2026-12-06.
 - **`previous_benchmark`** — the last build's ETF when it changed, else NULL. **`prices_as_of`**, **`built_at`**.
 - **The rule:**
   - **Yardstick:** equal-weighted daily returns of the industry's 10 largest listed (`peer_universe`) companies of $2B+ with clean prices (`price_issues` NULL), each day capped at ±25%. Fewer than 3: topped up with the next-largest listed ones of $300M+.
   - **Candidates:** active ETFs in a sector / theme Morningstar category, $50M+ assets, 3 years of prices (> 95% of days). Plus ETFs Yahoo gives no category (URA, COPX, SLX, TAN …) unless the name marks an option-income, leveraged / inverse or broad fund (28 kept, 2026-11-21).
-  - **Pick:** highest correlation; it needs 0.70+ and 0.05+ above the sector SPDR, else the SPDR. ETFs within 0.01 of the best tie; the longest price history wins.
-  - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`.
+  - **Holdings test** (since 2026-12-06, fix list §31): an ETF qualifies for an industry only when ≥ 30% of its classified top-10 holdings weight (`quotes.db` `fund_holdings`) is in that industry's companies.
+    - A holding is classified by its ticker when it is in our universe, else by company name (AEM.TO → Agnico Eagle → AEM). Names are matched after dropping legal-form and share-class words, only when every company of that name has one industry.
+    - Under 50% of the top-10 weight classified: the ETF qualifies nowhere.
+    - Why: correlation alone picked unrelated funds that moved alike (Advertising Agencies → XSW software, Real Estate Services → IBUY online retail).
+  - **Pick:** highest correlation among qualified ETFs; it needs 0.70+, else the sector SPDR. ETFs within 0.01 of the best tie; the longest price history wins. (The old "0.05+ above the SPDR" rule is gone: the holdings test now does its job.)
+  - **Known limits:**
+    - Only Yahoo's top 10 holdings; an equal-weight fund's top 10 are ~12% of it (KRE).
+    - Correlation favours funds holding the yardstick's large caps: Banks - Regional → DFNL (an active financials fund, 31% regional banks), not KRE / IAT (100%). Yahoo has no active / passive flag.
+    - A sector SPDR can qualify as an industry fund (XLU for Utilities - Regulated Electric, 84%); it is then marked `industry`.
+    - Holdings arrive with the quotes fetch: ETFs without stored holdings qualify nowhere.
+  - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`. 2026-12-06 test build with the holdings test: 57 `industry`, 89 `sector`.
 
 ## Table `analysis` — one row per symbol
 
@@ -105,14 +115,14 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
   - **`tangible_equity_ratio`** (%) — tangible book / (total assets − goodwill and intangibles). **`debt_to_capital`** (%) — debt / (debt + equity).
   - **`pretax_interest_cover`** (x) — (pre-tax income + interest) / interest; **`ebitda_interest_cover`** (x) — EBITDA / interest, 0 when EBITDA ≤ 0. Both 999 = no interest to pay (the insurer one only when profitable).
   - **`roe_std`** (points) — standard deviation of the yearly ROE over 5-10 years.
-  - **`tbv_ps_growth`**, **`bvps_growth`**, **`ocf_ps_growth`** (%/yr) — robust growth (§5) of tangible book / book value / operating cash flow per diluted share over ~6 years; share counts put on the newest year's split basis, year by year against the next newer year (`strength.per_share_series`). Splits dated after the newest year count too (since 2026-11-22: CrowdStrike, Booking). **Basis break** (since 2026-11-22, replaced "NULL if even the best basis is > 2.5x off the newest year"): a year > 2.5x off its newer neighbour while the value moved < 2x is on another basis — ADR ordinary shares vs ADSs, a Yahoo count 4x too high (FirstEnergy), one class vs all — and it and all older years are dropped; a lone odd year between two that agree is dropped alone (Travelers 2024). NULL with < 4 years left. Since 2026-11-21 an event within 10% of 1:1 is not a split here: Yahoo records spin-off adjustments that way (Realty Income's Orion spin-off, "1.032"), which had given heavy share issuers NULL.
+  - **`tbv_ps_growth`**, **`bvps_growth`**, **`ocf_ps_growth`** (%/yr) — robust growth (§5) of tangible book / book value / operating cash flow per diluted share over ~6 years (points within 5.5 years of the newest, since 2026-12-06); share counts put on the newest year's split basis, year by year against the next newer year (`strength.per_share_series`). Splits dated after the newest year count too (since 2026-11-22: CrowdStrike, Booking). **Basis break** (since 2026-11-22, replaced "NULL if even the best basis is > 2.5x off the newest year"): a year > 2.5x off its newer neighbour while the value moved < 2x is on another basis — ADR ordinary shares vs ADSs, a Yahoo count 4x too high (FirstEnergy), one class vs all — and it and all older years are dropped; a lone odd year between two that agree is dropped alone (Travelers 2024). NULL with < 4 years left. Since 2026-11-21 an event within 10% of 1:1 is not a split here: Yahoo records spin-off adjustments that way (Realty Income's Orion spin-off, "1.032"), which had given heavy share issuers NULL.
 
 ## 5. Growth
 
 Four series — **revenue**, **eps** (diluted EPS on today's split basis: each row's basis is tested against its implied share count, net income ÷ EPS, since stored rows mix bases; a year with no reported EPS is filled with net income ÷ diluted average shares on the same basis test, since 2026-11-15), **fcf** (annual operating cash flow + capex), **book_value** (stockholders' equity) — each get:
 
 - **`<x>_cagr_1y / _3y / _5y`** — compound annual growth (%) from the annual value ~N years back to the latest. NULL if either end is ≤ 0 or no point that far back.
-- **`<x>_growth_trend`** — robust annual growth (%): Theil-Sen slope (median of pairwise slopes) of ln(value) over the last up to 6 annual points on their real dates; ≥ 4 points, all > 0. A first year that is an outlier (> 4 × the robust spread) is dropped once (the FY2020 trough). Since 2026-11-14; was an ordinary least-squares fit over 5 points.
+- **`<x>_growth_trend`** — robust annual growth (%): Theil-Sen slope (median of pairwise slopes) of ln(value) over the last up to 6 annual points on their real dates, within 5.5 years of the newest (since 2026-12-06, fix list §27: with years missing the last 6 rows had reached back a decade — TCBI's 2009-11 SEC revenue beside 2022-25 gave 77%/yr); ≥ 4 points, all > 0. A first year that is an outlier (> 4 × the robust spread) is dropped once (the FY2020 trough). Since 2026-11-14; was an ordinary least-squares fit over 5 points.
 - **`<x>_growth_vol`** — steadiness: 1.4826 × the median absolute residual around that line, % (lower = steadier). Series with a loss year are fitted on value ÷ median |value|.
 - **`<x>_growth_tau`** — direction consistency, Kendall's tau of value vs time, −1 to 1 (+1 = up every year). Replaced `_growth_r2` and `_growth_cv` on 2026-11-14.
 - Known limit: a two-year trough is not dropped — airlines keep a ~30%/yr post-COVID recovery "trend" (with a ~30% steadiness spread) until the window moves past 2021.
