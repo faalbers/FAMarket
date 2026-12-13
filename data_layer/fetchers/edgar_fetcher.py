@@ -70,7 +70,7 @@ import pandas as pd
 from ratelimit import limits, sleep_and_retry
 
 from config import secrets, settings
-from data_layer import fetch_status, staleness
+from data_layer import fetch_status, split_events, staleness
 from data_layer.cleaning_rules import clean_financials, repair_share_scale
 from data_layer.fetchers.base import BaseFetcher
 
@@ -186,6 +186,11 @@ _SHARES_UNIT_COLS = _SHARE_COUNT_COLS | {"diluted_average_shares", "basic_averag
 _FIRST_FILED_COLS = _SHARE_PRICE_COLS | _SHARES_UNIT_COLS
 # Columns Yahoo never supplies: written onto Yahoo-owned periods too (`_write`).
 _EDGAR_ONLY_COLS = ("filed_date", "non_interest_expense")
+# Filled onto Yahoo-owned periods only where Yahoo's cell is empty (`_write`,
+# 2026-12-13: Yahoo has sent no EPS / average-share lines since 2026-12-06), when
+# the SEC net income agrees with Yahoo's within this fraction.
+_PER_SHARE_FILL_COLS = ("diluted_eps", "basic_eps", "diluted_average_shares", "basic_average_shares")
+_PER_SHARE_FILL_NI_MAX_OFF = 0.10
 # Columns whose XBRL sign is the opposite of yfinance's convention. EDGAR reports
 # cash outflows as positive payments (PaymentsToAcquire..., PaymentsOfDividends...);
 # yfinance stores these cash-flow lines negative. Negate so the shared column keeps
@@ -1043,6 +1048,7 @@ class EDGARFinancials(BaseFetcher):
         if not fin_rows.empty:
             super()._write(db, fin_rows)
         self._write_edgar_only(db, owned)
+        self._fill_yahoo_per_share(db, owned)
 
     def _delete_edgar_rows(self, db: "Database", syms: list[str]) -> None:
         """Delete these companies' stored `source='edgar'` rows."""
@@ -1242,6 +1248,80 @@ class EDGARFinancials(BaseFetcher):
                 len(kept), len(matched),
             )
         return kept, matched
+
+    def _fill_yahoo_per_share(self, db: "Database", owned: pd.DataFrame) -> int:
+        """Fill EMPTY EPS / average-share cells of Yahoo-owned periods from the SEC
+        figures for the same period (Yahoo stopped sending these lines on 2026-12-06).
+
+        Only where the stored Yahoo cell is NULL — Yahoo stays the primary source —
+        and only when the SEC net income agrees with Yahoo's within
+        `_PER_SHARE_FILL_NI_MAX_OFF` (same period, same company basis). Filled rows
+        get `per_share_source = 'edgar'`. SEC share figures are first-filed (their
+        filing's split basis), so the Yahoo split restatement runs afterwards.
+        Yahoo's next fetch keeps them (`YFinanceFinancials._keep_stored_values`).
+        Returns the cells filled."""
+        cols = [c for c in _PER_SHARE_FILL_COLS if c in owned.columns]
+        if owned.empty or not cols or "net_income" not in owned.columns:
+            return 0
+        existing = set(db.columns(self.table))
+        if not set(cols) <= existing:
+            return 0
+        key = list(self.upsert_key)
+        syms = owned["symbol"].unique().tolist()
+        stored = db.query(
+            f'SELECT {", ".join(key + cols + ["net_income"])} FROM "{self.table}" '
+            f"WHERE source = 'yfinance' AND symbol IN ({', '.join('?' for _ in syms)})", syms)
+        if stored.empty:
+            return 0
+        m = owned[key + cols + ["net_income"]].merge(stored, on=key, suffixes=("_sec", ""))
+        ni_s, ni_y = (pd.to_numeric(m[c], errors="coerce") for c in ("net_income_sec", "net_income"))
+        same = (ni_s.notna() & ni_y.notna() & (ni_y != 0)
+                & ((ni_s - ni_y).abs() <= _PER_SHARE_FILL_NI_MAX_OFF * ni_y.abs()))
+        same &= self._per_share_plausible(m, stored, ni_y)
+        filled, touched = 0, pd.Series(False, index=m.index)
+        for col in cols:
+            take = same & m[col].isna() & pd.to_numeric(m[f"{col}_sec"], errors="coerce").notna()
+            if take.any():
+                part = m.loc[take, key + [f"{col}_sec"]].rename(columns={f"{col}_sec": col})
+                db.upsert(self.table, part, key=key)
+                filled += int(take.sum())
+                touched |= take
+        if touched.any():
+            db.upsert(self.table, m.loc[touched, key].assign(per_share_source="edgar"), key=key)
+            changed = m.loc[touched, "symbol"].unique().tolist()
+            split_events.restate_financials(db, symbols=changed)
+            self.log.info("EDGAR — filled %d empty Yahoo EPS / share cells for %d companies",
+                          filled, len(changed))
+        return filled
+
+    @staticmethod
+    def _per_share_plausible(m: pd.DataFrame, stored: pd.DataFrame, ni_y: pd.Series) -> pd.Series:
+        """Row checks before the SEC per-share fill (trial 2026-12-13: CLDWW, a
+        warrant line, had SEC counts at the wrong scale — 4,302 shares — and EPS
+        signs opposite to its net income):
+          * Yahoo's net income / SEC diluted shares within 0.8-1.25x of SEC diluted
+            EPS (when |EPS| >= 0.05; a wrong sign fails);
+          * SEC diluted shares within 0.5-2x of the company's nearest stored Yahoo
+            diluted count, when it has one (a wrong scale fails)."""
+        eps = pd.to_numeric(m["diluted_eps_sec"], errors="coerce")
+        sh = pd.to_numeric(m["diluted_average_shares_sec"], errors="coerce")
+        ok = pd.Series(True, index=m.index)
+        test = eps.abs().ge(0.05) & sh.gt(0)
+        ratio = ni_y / sh / eps
+        ok &= ~test | ratio.between(0.8, 1.25)
+        ok &= sh.isna() | sh.gt(0)
+        ref = stored.dropna(subset=["diluted_average_shares"])
+        ref = ref[pd.to_numeric(ref["diluted_average_shares"], errors="coerce") > 0]
+        by_sym = {s: g.sort_values("period_end") for s, g in ref.groupby("symbol")}
+        for i in m.index[sh.gt(0)]:
+            g = by_sym.get(m.at[i, "symbol"])
+            if g is None:
+                continue
+            d = (pd.to_datetime(g["period_end"]) - pd.Timestamp(m.at[i, "period_end"])).abs()
+            near = float(g.loc[d.idxmin(), "diluted_average_shares"])
+            if not 0.5 <= sh[i] / near <= 2.0:
+                ok[i] = False
+        return ok
 
     def _write_edgar_only(self, db: "Database", owned: pd.DataFrame) -> None:
         """Fill `_EDGAR_ONLY_COLS` on Yahoo-owned periods (only non-NULL values)."""

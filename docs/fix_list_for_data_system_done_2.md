@@ -373,3 +373,45 @@ Three items left open above; the user asked for them.
 - **The cause:** Exelon spun off Constellation (power generation) in 2022 and restated its earlier years to the utilities alone. Its SEC history is now mixed: 2014-18 whole company (27-36B), 2019-21 utilities (16.7-17.9B), then Yahoo 2022+ (19-24B, utilities). The 2020-21 restatement was already stored before; a newer filing added 2019.
 - **Effect:** the 6-year window (2020-25) is all utilities, so the revenue trend is consistent. The 12-year per-share revenue growth (`revenue_ps_growth_long`) crosses the break and is understated.
 - **Left open — a possible new rule:** find years an SEC filing restated (latest value far from the first-filed one) and drop the older years still on the old basis. The same pattern as WDC at the seam, but inside the SEC history; it needs SEC re-reads to measure how many companies it touches.
+
+## Round 29 — Yahoo stopped sending EPS and share counts: SEC fallback (2026-12-13)
+
+**Status: Fixed differently** — the planned Yahoo re-fetch can't work while Yahoo sends nothing; the gaps are filled from SEC filings instead.
+
+### The cause
+
+- Since 2026-12-06 Yahoo serves income statements without the share-count and EPS lines (Round 24, "After the 2026-12-06 fetch"). The stored values were refilled then, and a guard keeps stored values when Yahoo leaves cells out; new periods still arrived empty.
+- **Yahoo's side, and lasting:** on 2026-12-07 and 2026-12-13 a direct request to Yahoo's statement service for MSFT returned net income (4 years) but **no data** for diluted / basic EPS and average shares — annual, quarterly and trailing alike. yfinance 1.8.0 (the latest) still requests them. Balance-sheet share counts are unaffected.
+- 8,993 Yahoo rows with net income had neither EPS nor diluted shares (4,613 companies; 2,686 rows of 2026). Some predate the outage: periods Yahoo never had those lines for.
+
+### Fixed
+
+- **SEC fallback** (`EDGARFinancials._fill_yahoo_per_share`): on every SEC fetch, an **empty** `diluted_eps`, `basic_eps`, `diluted_average_shares` or `basic_average_shares` cell of a Yahoo-owned period is filled from the SEC figure for the same period. Only when (`_per_share_plausible`):
+  1. the SEC net income agrees with Yahoo's within 10% (same period, same company basis);
+  2. Yahoo's net income / SEC diluted shares is within 0.8-1.25x of SEC diluted EPS (when |EPS| ≥ 0.05) — a wrong sign fails;
+  3. SEC diluted shares are within 0.5-2x of the company's nearest stored Yahoo count, when it has one — a wrong scale fails.
+- **Marked:** filled rows get the new column `per_share_source = 'edgar'`. The Yahoo split restatement (§30) runs afterwards — SEC counts are first-filed, on their filing's split basis.
+- **Yahoo stays primary:** Yahoo's later fetches keep the filled values (an empty cell never overwrites a stored one). When Yahoo sends its own EPS / shares again, they replace the SEC values and `YFinanceFinancials._write` clears the marker.
+- **Applied once** by `scripts/fill_yahoo_per_share_from_sec.py` (backup `2026-12-13_08-03-44_fill_yahoo_per_share_from_sec`) to the 4,613 companies: SEC data for 3,205, none for 1,408 (foreign / non-SEC), 0 failed.
+- **The outage re-fetch (Round 24) is no longer needed** for shares and EPS.
+- Docs: `databases/financials.md`.
+
+### Checked
+
+- **Trial first** on copies of the databases (43 companies): 80 rows filled, 0 Yahoo values changed or lost. CLDWW (a warrant line: SEC counts at the wrong scale, 4,302 shares; EPS signs opposite to net income) got through → checks 2 and 3 added. Re-run: 66 rows, all 48 testable rows consistent.
+- **Live, vs the backup** (all 78,220 Yahoo rows):
+  - Filled: 2,443 rows (1,840 quarterly, 603 annual) of 1,153 companies; 2,300 diluted EPS, 2,307 diluted share counts. By year: 2026 1,365, 2025 733, older 345.
+  - **No stored Yahoo value changed or lost** (0 of each in the four columns).
+  - EPS × shares vs net income: 1,793 of 1,812 testable rows within 10%, 1,807 within 25%.
+  - Filled annual share counts vs the year before: median 1.003. 44 of 420 more than 2x off — heavy issuers (BCTX 0.4M → 5.0M shares, BIVI 1.5M → 7.2M; each row consistent with its net income) and preferred / warrant lines (CETXP, CTRVP, AREBW, BURUW: the parent's counts without the parent's reverse splits).
+  - Yahoo rows with net income but no EPS / shares: **8,993 → 6,643** (4,613 → 3,805 companies); 2026 rows **2,686 → 1,342**.
+- **SEC rows** (re-read by the same run): 65 revenue values lost, 32 changed, 16 rows gone — from filings of the past week, not this change (the fill writes only Yahoo rows). HRI (Herc, $5.1B) lost 2018-20: its contract-revenue tag is now a sub-line in recent filings, so the §26 same-year test drops it for every year, and the bridge can't refill (the tag no longer agrees with 2021). QNST ($1.1B) and micro-caps the rest.
+- **Type check:** 0 errors in `edgar_fetcher.py`; `yfinance_fetcher.py` only its known error (line ~994).
+
+### Left open
+
+- **Fiscal Q4 quarters stay empty:** the SEC has Q4 only inside the annual report (AAPL Sept 2026 quarter). Trailing EPS and P/E use trailing net income, so they are unaffected; the latest-quarter EPS comparisons are, while Q4 is the newest quarter.
+- **Still empty:** 6,643 rows — foreign 20-F filers' quarters, non-SEC companies, fiscal Q4s, rows failing the checks.
+- **Preferred / warrant lines** keep share counts on mixed split bases (the parent's reverse splits are not on the line).
+- **HRI 2018-20 revenue** (above): a tag that turns into a sub-line in later filings loses its good early years — a limit of the §26 same-year test.
+- **Takes effect** at the next full analysis run.

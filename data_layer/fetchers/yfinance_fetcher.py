@@ -824,7 +824,18 @@ class YFinanceFinancials(BaseFetcher):
         basis where Yahoo served them unrestated (fix list §30). Yahoo re-sends the
         old basis on every fetch until it restates, so this runs after each write."""
         self._warn_period_drift(db, rows)
+        own = [c for c in ("diluted_average_shares", "diluted_eps") if c in rows.columns]
+        yahoo_per_share = rows[own].notna().any(axis=1) if own else pd.Series(False, index=rows.index)
         rows = self._keep_stored_values(db, rows)
+        if (db.table_exists(self.table) and "per_share_source" in db.columns(self.table)
+                and yahoo_per_share.any()):
+            # Yahoo sent its own EPS / shares again: they replace the SEC fill
+            # (EDGARFinancials._fill_yahoo_per_share), so drop that marker
+            rows = rows.copy()
+            if "per_share_source" not in rows.columns:
+                rows["per_share_source"] = np.nan
+            rows["per_share_source"] = rows["per_share_source"].astype(object)
+            rows.loc[yahoo_per_share, "per_share_source"] = None
         super()._write(db, rows)
         if not rows.empty:
             split_events.restate_financials(db, symbols=rows["symbol"].unique().tolist())
