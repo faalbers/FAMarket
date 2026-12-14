@@ -826,14 +826,17 @@ class YFinanceFinancials(BaseFetcher):
         self._warn_period_drift(db, rows)
         own = [c for c in ("diluted_average_shares", "diluted_eps") if c in rows.columns]
         yahoo_per_share = rows[own].notna().any(axis=1) if own else pd.Series(False, index=rows.index)
+        marked = db.table_exists(self.table) and "per_share_source" in db.columns(self.table)
+        if marked and yahoo_per_share.any() and "per_share_source" not in rows.columns:
+            # the column joins BEFORE _keep_stored_values, so every other row keeps
+            # its stored marker (2026-12-13 fetch: added after it, the column's
+            # empty cells wiped 147 'edgar' markers of rows Yahoo hadn't supplied)
+            rows = rows.assign(per_share_source=None)
         rows = self._keep_stored_values(db, rows)
-        if (db.table_exists(self.table) and "per_share_source" in db.columns(self.table)
-                and yahoo_per_share.any()):
+        if marked and yahoo_per_share.any():
             # Yahoo sent its own EPS / shares again: they replace the SEC fill
             # (EDGARFinancials._fill_yahoo_per_share), so drop that marker
             rows = rows.copy()
-            if "per_share_source" not in rows.columns:
-                rows["per_share_source"] = np.nan
             rows["per_share_source"] = rows["per_share_source"].astype(object)
             rows.loc[yahoo_per_share, "per_share_source"] = None
         super()._write(db, rows)

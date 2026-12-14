@@ -415,3 +415,40 @@ Three items left open above; the user asked for them.
 - **Preferred / warrant lines** keep share counts on mixed split bases (the parent's reverse splits are not on the line).
 - **HRI 2018-20 revenue** (above): a tag that turns into a sub-line in later filings loses its good early years — a limit of the §26 same-year test.
 - **Takes effect** at the next full analysis run.
+
+## Round 30 — final checks after the 2026-12-13 fetch and analysis run (2026-12-14)
+
+The user's full fetch (2026-12-13 09:42 → 2026-12-14 00:11) and analysis run (prices as of 2026-12-11), checked against a full read-only test build on the same data.
+
+### The fetch
+
+- Every step completed; no errors. Quotes 38,662 with data; OHLCV 35,095; Yahoo financials 1,292; signals 7,714; SEC importer 472.
+- **Yahoo still sends no EPS / share lines.** The guard kept ~43,000 stored values Yahoo left out (about 34 per company: the four share / EPS columns over ~9 periods). No stored EPS or share value was lost or changed.
+- **SEC fallback (Round 29):** filled 96 more cells in the run. Yahoo brought only 8 new periods, all still without EPS / shares; 7 of them already have an SEC filing, so the next SEC run can fill them.
+- **ETF holdings (Round 27):** stored by the quotes fetch, as tested.
+- **Bug found and fixed — `per_share_source` markers wiped.** In a batch where any row carried Yahoo's own EPS / shares, `YFinanceFinancials._write` added the marker column with empty cells AFTER the keep-stored step, so the empty cells overwrote the stored `edgar` markers of the batch's other rows: 147 markers of 82 companies. The values were never touched (the keep-stored step had run). Fixed: the column joins before the keep-stored step, which keeps stored markers like any other value; then only rows with Yahoo's own figures are cleared. Tested on a copy (PLDGP keeps its 8 markers; an MSFT row with Yahoo's own EPS is cleared). The 147 markers were restored from the fetch's own snapshot (backup `2026-12-14_00-31-41_restore_per_share_markers`). The marker doesn't feed the analysis, so no re-run was needed.
+
+### The analysis run
+
+- **Stored = test build, exactly** (full read-only build, same code and data): `analysis` 35,511 symbols × 346 columns, 0 differences; `sector_industry_index` 708,769 rows, 0 differences; `industry_benchmark` 146 industries, identical except `previous_benchmark` (the build compares against the run's own map).
+- **The review's checks on the stored run:**
+  - §26: 47 companies / 121 lost years (73 / 216 before the fix; 48 / 129 right after it).
+  - §27: TCBI revenue trend 8.4% (was 77.1%); BPOP 3.5%; FLG −5.6%.
+  - §31: Advertising Agencies → XLC, Apparel Manufacturing → XLY, Real Estate Services → XLRE, Specialty Business Services → XLI (all `sector`); Engineering & Construction → PKB; Banks - Regional → KRE (`override` 1). 57 `industry` / 89 `sector`.
+  - Round 28: IonQ revenue trend 112%, overall 48.4; Rivian 28.8%, 49.1; ImmunityBio NULL (as tested).
+  - Peak RAM 8.8 GB.
+
+### §32 effect on the sector / industry indices (left open in Round 23)
+
+A second full read-only build with the index builder reading the raw `splits` column (spin-off factors counted as splits, the old behaviour), compared with the real build:
+
+- 61 of 153 series change; median change of the latest level 0.16%; 16 series > 1%, 1 > 5%.
+- Largest: Industrials | Aerospace & Defense +8.3%, sector Industrials +4.7%, Healthcare | Biotechnology +4.3%, Real Estate | REIT - Office −4.2%, Basic Materials | Specialty Chemicals +2.5%, Utilities - Regulated Electric +2.4%, Banks - Regional −2.3%.
+- Sectors: Industrials +4.7%, Basic Materials +1.9%, Communication Services +1.1%, Utilities +0.9%; the rest within ±0.3%.
+- Why: spin-off factors had inflated older share counts — GE (Wabtec, GE HealthCare, Vernova), RTX (Carrier / Otis), 3M (Solventum), Honeywell, Danaher — so those companies weighed too much in older index years.
+- These levels went to FAPortfolio with the run's benchmark push.
+
+### Left open
+
+- Yahoo's EPS / share lines: still missing; the SEC fallback covers SEC filers (Round 29, Left open).
+- Parked: a rule for SEC years restated after a separation (Exelon, Round 28).
