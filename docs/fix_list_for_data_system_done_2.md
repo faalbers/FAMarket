@@ -208,7 +208,8 @@ Two causes, the second one found while testing the review's fix:
   - **Fixed in the write** (`YFinanceFinancials._keep_stored_values`): a NULL never replaces a stored value of a row that is already Yahoo's. A row the SEC data filled first is still taken over whole. Tested on a copy: Agilent's 36 stored values kept, a changed MSFT revenue still written.
   - **Refilled:** `scripts/fix_yahoo_blanked_lines.py --write` → 27,920 cells in 1,550 companies from the pre-fetch backup. Only cells empty now with a value before on the same row; nothing overwritten. Backup `2026-12-06_08-20-47_fix_yahoo_blanked_lines`. After it: 0 cells lost vs the pre-fetch backup, and a second run finds 0.
   - **Still open:** 1,239 periods first fetched in the outage window (686 companies) have net income but no shares or EPS — no earlier value exists. `scripts/refetch_yahoo_outage.py` re-fetches them with the lock and due-date gates off. It first checks Yahoo serves the share lines again; on 2026-12-06 08:30 it still didn't (MSFT, Agilent, Abbott, Dell all without them), so it has not run yet.
-  - **The analysis run of 2026-12-06 used the blanked data.** A new analysis run is needed after the re-fetch.
+    - **Resolved differently (2026-12-13, Round 29):** Yahoo never sent the lines again (still missing on 2026-12-14), so the re-fetch was not run. The empty cells are filled from SEC filings instead (`EDGARFinancials._fill_yahoo_per_share`), on every SEC fetch.
+  - **The analysis run of 2026-12-06 used the blanked data.** A new analysis run is needed after the re-fetch. — Done: the 2026-12-13 run (Round 30).
 
 ## Round 25 — §26 SEC revenue years lost to the revenue tests (2026-12-06)
 
