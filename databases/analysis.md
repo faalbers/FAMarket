@@ -17,7 +17,7 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
 - **`sector`, `industry`**, **`benchmark`** (the ETF used), **`fit`** — `industry` (an ETF passed the holdings test), `theme` (since 2026-12-14: a fund for a group of neighbouring industries, see the theme tier below) or `sector` (fallback to the sector SPDR, a weak fit).
 - **`benchmark_corr`** — daily-return correlation of `benchmark` with the yardstick over 3 years; **`spdr`, `spdr_corr`** — the same for the sector SPDR; **`runner_up`, `runner_up_corr`** — the next-best ETF.
 - **`n_members`, `members`** — the yardstick basket (comma-joined symbols).
-- **`override`** — 1 when `benchmark` was set by hand (`settings.INDUSTRY_BENCHMARK_OVERRIDES`; since 2026-12-06: Banks - Regional → KRE, corr 0.69; the automatic pick, DFNL, is kept as `runner_up`). The override applies only when the ETF has 3 years of prices.
+- **`override`** — 1 when `benchmark` was set by hand (`settings.INDUSTRY_BENCHMARK_OVERRIDES`; since 2026-12-06: Banks - Regional → KRE, corr 0.69; the automatic pick, DFNL, is kept as `runner_up`). The override applies only when the ETF has 3 years of prices. **Exclusions** (`settings.INDUSTRY_BENCHMARK_EXCLUDE`, since 2026-12-14): an ETF never picked for one industry, in either tier; the pair only. Leisure / IBUY: an online-retail fund the theme tier picked through one leisure holding (Peloton, ~3% of the fund), so Leisure stays on XLY.
 - **`n_qualified`** — ETFs that passed the holdings test for this industry (theme funds not counted); **`benchmark_holdings_share`** — the picked ETF's share (0-1) in the industry, for `theme` picks too (NULL for a sector SPDR fallback). Since 2026-12-06.
 - **`previous_benchmark`** — the last build's ETF when it changed, else NULL. **`prices_as_of`**, **`built_at`**.
 - **The rule:**
@@ -32,15 +32,15 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
     - ≥ 60% of its classified top-10 weight is in the industry's **sector** and ≥ 10% in the **industry**;
     - it correlates 0.70+ with the yardstick **and** 0.05+ above the sector SPDR;
     - its name has none of "Equal Weight", "AlphaDEX", "Dividend", "Yield" — style versions of a whole sector (RSPD, FXD, KBWY, RIET) move unlike the cap-weighted SPDR, so they clear the margin without being about the industry.
-    - Highest correlation wins, ties as above. A hand override still beats it.
-    - 2026-12-14 test build: 12 industries, e.g. Specialty / Apparel Retail → XRT, Trucking → XTN, Integrated Freight & Logistics → IYT, REIT - Residential → REZ, Lodging → PEJ.
+    - Highest correlation wins, ties as above. A hand override still beats it; a hand exclusion keeps an ETF out.
+    - 2026-12-14 run: 11 industries — Specialty / Apparel Retail → XRT, Trucking → XTN, Integrated Freight & Logistics → IYT, Furnishings and Home Improvement Retail → XHB, Lodging → PEJ, REIT - Residential → REZ, Electrical Equipment & Parts → GRID, Other Precious Metals & Mining → SILJ, Scientific & Technical Instruments → SNSR.
   - **Known limits:**
     - Only Yahoo's top 10 holdings; an equal-weight fund's top 10 are ~12% of it (KRE).
     - Correlation favours funds holding the yardstick's large caps: Banks - Regional picked DFNL (an active financials fund, 31% regional banks), not KRE / IAT (100%); Yahoo has no active / passive flag. Fixed by hand with an override (KRE).
     - A sector SPDR can qualify as an industry fund (XLU for Utilities - Regulated Electric, 84%); it is then marked `industry`.
     - Holdings arrive with the quotes fetch: ETFs without stored holdings qualify nowhere.
-    - Theme tier: in an equal-weight fund one holding is ~10% of the top 10, so a single company can carry the 10% industry share (Leisure → IBUY, an online-retail fund, through Peloton alone; 2026-12-14). The name guard catches only funds that say what they are.
-  - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`. 2026-12-06 test build with the holdings test: 57 `industry`, 89 `sector`. 2026-12-14 test build with the theme tier: 57 `industry`, 12 `theme`, 77 `sector`.
+    - Theme tier: in an equal-weight fund one holding is ~10% of the top 10, so a single company can carry the 10% industry share (Leisure → IBUY, an online-retail fund, through Peloton alone; 2026-12-14 — excluded by hand). The name guard catches only funds that say what they are; others need an exclusion.
+  - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`. 2026-12-06 test build with the holdings test: 57 `industry`, 89 `sector`. 2026-12-14 run with the theme tier and the Leisure / IBUY exclusion: 57 `industry`, 11 `theme`, 78 `sector`.
 
 ## Table `analysis` — one row per symbol
 
@@ -267,5 +267,5 @@ Since 2026-11-15 every metric except the two `_ttm` ones is on **regular** payme
 - Intrinsic values are model outputs with strong assumptions (fixed 5% equity risk premium, 2.5% terminal growth). DCF is very sensitive to growth.
 - **Most fair values far above the price are not growth problems**: price far below book (Graham), a large past cash flow next to a distressed price (DCF), or a high dividend about to be cut (DDM). `fair_value_tail` marks them.
 - **Dividends of irregular payers**: variable dividends (Cal-Maine pays a share of profit, Argentine banks pay in instalments) can read as cuts or a suspension. Specials are not detected for semi-annual / annual payers.
-- **RS vs industry with a `sector` fit** (51 of 146 industries, 2026-11-21: tobacco, IT services, waste management, medical distribution …) measures against the broad sector fund, so part of it is the industry's own move against its sector.
+- **RS vs industry with a `sector` fit** (78 of 146 industries, 2026-12-14: tobacco, IT services, waste management, medical distribution, department stores …) measures against the broad sector fund, so part of it is the industry's own move against its sector.
 - `sector`/`industry`/`country` are Yahoo tags; ADRs and foreign companies carry their home company's tags.

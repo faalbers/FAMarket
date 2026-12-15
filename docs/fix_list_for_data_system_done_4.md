@@ -11,7 +11,7 @@ It records what was fixed and how, the test results, what was skipped or deferre
 - **Deferred** — accepted or under study, to be done later.
 - **Skipped** — not done, with the reason.
 
-**State (2026-12-14):** done — code changed and tested read-only (Round 35), analysis re-run and checked (20:22, see "After the analysis run"). Open items at the end.
+**State (2026-12-14):** done — code changed and tested read-only (Round 35), analysis re-run and checked (20:22, see "After the analysis run"). Round 36 (Leisure / IBUY exclusion) tested read-only, analysis re-run and checked (21:02). No open items.
 
 **Test used** (read-only; nothing written):
 - `industry_rs.build_map` run in memory on the stored data (`analysis.db` analysis table, `quotes.db` ETF quotes and `fund_holdings`, `ohlcv.db` prices to 2026-12-11).
@@ -20,7 +20,7 @@ It records what was fixed and how, the test results, what was skipped or deferre
 
 ## Round 35 — §35 theme funds that span neighbouring industries (2026-12-14)
 
-**Status: Fixed** — the review's three steps plus the amendment's name guard. One new pick (Leisure → IBUY) is listed as open.
+**Status: Fixed** — the review's three steps plus the amendment's name guard. One new pick (Leisure → IBUY) was rejected afterwards: see Round 36.
 
 ### What changed
 
@@ -102,14 +102,40 @@ It records what was fixed and how, the test results, what was skipped or deferre
 
   - The largest, SILJ −123 over 3 years: junior silver miners far outran the materials SPDR, so a silver miner that merely kept pace with its peers no longer reads as a big winner. This is the point of the fix.
 
+## Round 36 — Leisure / IBUY excluded by hand (2026-12-14)
+
+**Status: Fixed** — the reviewer's answer to the open Leisure question: option B, a settings exclusion of the pair.
+
+### The case
+
+- After Round 35, Leisure was benchmarked against **IBUY** (Amplify Online Retail, equal-weight): corr 0.753 vs XLY 0.677, sector share 60.3%, industry share 10.4% from **one** holding — Peloton, ~3% of the fund.
+- The reviewer's verdict: an online-retail fund is no yardstick for Hasbro, Mattel or Planet Fitness, and §31 already rejected it for Real Estate Services.
+- **Why not a rule:** a "2+ holdings in the industry" rule, or a sector floor above 60.3%, would also drop wanted picks that rest on one holding: XTN (RXO), PEJ (Marriott), SILJ (Buenaventura), XHB (SharkNinja, sector share 60.2%), SNSR (Garmin). Adding "Internet" to the name guard would catch SNSR (an Internet of Things fund). One documented exception is cheaper.
+
+### What changed
+
+- **New setting `INDUSTRY_BENCHMARK_EXCLUDE`** (`config/settings.py`, next to `INDUSTRY_BENCHMARK_OVERRIDES`), `{industry: [ETF, ...]}` = `{"Leisure": ["IBUY"]}`, with the reason in a comment.
+- `industry_rs.build_map` drops an excluded ETF for that industry in **both** tiers (holdings test and theme). The pair only: IBUY stays a candidate for other industries, and a real leisure fund could still qualify for Leisure later.
+- **Docs:** module docstring, `databases/analysis.md` (the `override` entry and the theme tier's known limit).
+
+### Results (read-only test build, stored data, prices 2026-12-11)
+
+- **Fits:** 57 `industry` / **11** `theme` / **78** `sector`.
+- **Against the stored map (Round 35's run):** exactly one row differs — Leisure, IBUY `theme` → **XLY `sector`** (corr 0.677). IBUY is picked for no industry.
+- **Type check:** 0 errors in `industry_rs.py` and `settings.py`.
+### After the analysis run (2026-12-14 21:02, prices 2026-12-11)
+
+- **Log:** "Industry benchmarks — 146 industries: sector 78, industry 57, theme 11; 1 changed since last build". Peak RAM 8.7 GB.
+- **Leisure:** XLY, `fit = 'sector'`, corr 0.677, `previous_benchmark` IBUY. IBUY is picked for no industry.
+- **Stored map vs the read-only test build:** 0 of 146 rows differ.
+- **Leisure companies:** all 40 have `industry_etf` XLY / `industry_etf_fit` `sector`, and their `rs_vs_industry_1y` / `_3y` equal the values from before Round 35 (40 of 40 each, NULLs included).
+
 ## Open items
 
-- **Leisure → IBUY** (Amplify Online Retail, equal-weight). It qualifies through **one** holding, Peloton (~3% of the fund, 10.4% of its top 10), and a sector share of 60.3%, just over the line. It is the online-retail fund §31 rejected for Real Estate Services. Its name has none of the guard words, so the agreed rule picks it.
-  - A "2+ holdings in the industry" rule would drop it, but it would also drop wanted picks that rest on one holding: XTN (RXO), PEJ (Marriott), SILJ (Buenaventura), XHB for Furnishings (SharkNinja), SNSR (Garmin).
-  - **Needs a decision:** accept it, exclude IBUY by name ("Online Retail" / a per-industry exclusion), or raise the theme sector floor a little (IBUY's 60.3% vs XHB's 60.2% — this would drop XHB too).
+- None for §35.
 
 ## Known gaps / limitations
 
-- Single holdings carry the 10% industry share in equal-weight funds (see IBUY). The name guard catches only funds whose name says what they are.
+- Single holdings carry the 10% industry share in equal-weight funds (see IBUY). The name guard catches only funds whose name says what they are; the rest need a hand exclusion (Round 36).
 - Thresholds (60% / 10% / 0.05 / the name list) come from the review's 13 test cases plus the 19 funds named in the amendment. No sweep over all candidate ETFs.
 - Only Yahoo's top 10 holdings, as for the holdings test.

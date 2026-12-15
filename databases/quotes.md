@@ -32,7 +32,7 @@ Join key: `symbol` (see `symbols.md` for shared conventions). Snapshot (2026-11-
 - Source: Yahoo's fund request, the same one that fills `fund_*` above, so no extra request. ETFs only; Yahoo gives the top 10.
 - Each quotes fetch replaces an ETF's rows; when Yahoo returns none, the stored rows stay. Written by `data_layer/fund_holdings.py`.
 - First filled by `scripts/fetch_fund_holdings.py` for the 431 benchmark-candidate ETFs (2026-12-06: 428 with holdings; none for AMJB, ATMP, MLPB).
-- **Used by:** `analysis_layer/industry_rs.py`, the industry benchmark holdings test (`analysis.md`, table `industry_benchmark`).
+- **Used by:** `analysis_layer/industry_rs.py`, the industry benchmark holdings test and, since 2026-12-14, its theme tier (share of the top 10 in the industry's sector as well as the industry) (`analysis.md`, table `industry_benchmark`).
 - **Known limits:** top 10 only, so an equal-weight fund's top 10 are a small part of it (KRE ~12%).
 
 ## Main Yahoo field groups (not exhaustive)

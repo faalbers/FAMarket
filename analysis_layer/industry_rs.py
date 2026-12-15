@@ -41,6 +41,9 @@ runs reuse the stored map.
     or "Yield" (style versions of a whole sector — RSPD, FXD, KBWY — move
     unlike the cap-weighted SPDR and clear the margin without being about the
     industry). Best correlation wins, ties as above.
+  * Hand-set pairs: `settings.INDUSTRY_BENCHMARK_EXCLUDE` keeps an ETF out of
+    one industry in both tiers (Leisure / IBUY); `INDUSTRY_BENCHMARK_OVERRIDES`
+    forces one (Banks - Regional / KRE).
 
 Returns come from `adj_close` at three dates read straight from ohlcv.db (the
 analysis window is only 2 years). A return is NULL when either side lacks a
@@ -247,7 +250,9 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
                    n_members=len(mem), members=",".join(mem),
                    n_qualified=0, benchmark_holdings_share=np.nan, override=0)
         yard = None
+        excluded = set(settings.INDUSTRY_BENCHMARK_EXCLUDE.get(ind, ()))
         qualified = shares[ind][shares[ind] >= MIN_HOLDINGS_SHARE] if ind in shares else pd.Series(dtype=float)
+        qualified = qualified.drop(list(excluded & set(qualified.index)))
         row["n_qualified"] = len(qualified)
         if len(mem) >= MIN_MEMBERS and not C.empty:
             yard = r[mem].clip(-DAILY_CLIP, DAILY_CLIP).mean(axis=1, skipna=True)
@@ -276,7 +281,8 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
                 theme = ind_sh[(ind_sh >= THEME_MIN_INDUSTRY_SHARE)
                                & (sec_sh >= THEME_MIN_SECTOR_SHARE)]
                 floor = max(MIN_CORR, (sc + THEME_SPDR_MARGIN) if pd.notna(sc) else MIN_CORR)
-                ts = C[[c for c in C.columns if c in theme.index and c in theme_ok]].corrwith(yard).dropna()
+                ts = C[[c for c in C.columns if c in theme.index and c in theme_ok
+                         and c not in excluded]].corrwith(yard).dropna()
                 ts = ts[ts >= floor].sort_values(ascending=False)
                 if len(ts):
                     best = pick(ts)

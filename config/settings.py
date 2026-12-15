@@ -738,6 +738,12 @@ RS_RANK_WEIGHTS: tuple[float, ...] = (0.4, 0.2, 0.2, 0.2)  # newest -> oldest qu
 # financials fund 31% in regional banks, because the yardstick's big regional banks
 # move with its big-bank holdings; KRE holds only regional banks.
 INDUSTRY_BENCHMARK_OVERRIDES: dict[str, str] = {"Banks - Regional": "KRE"}
+# ETFs never picked for an industry, {industry: [ETF, ...]} — the pair only: the
+# ETF stays a candidate everywhere else, and other funds for the industry still
+# qualify. Leisure / IBUY (2026-12-14, fix list §35): the theme tier picked the
+# online-retail fund through one leisure holding (Peloton, ~3% of the fund) — no
+# yardstick for Hasbro, Mattel or Planet Fitness. Leisure falls back to XLY.
+INDUSTRY_BENCHMARK_EXCLUDE: dict[str, list[str]] = {"Leisure": ["IBUY"]}
 
 # orphan_score (expansion idea, Topic 1): "neglected firm effect" candidates —
 # growth_score carried through only for under-covered, still-solvent stocks.
