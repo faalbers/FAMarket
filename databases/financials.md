@@ -106,3 +106,6 @@ Only `stock`, `adr` and REIT-type stocks have rows. No funds, ETFs or preferreds
 - **IFRS filers' recent years are not read** (`ifrs-full` facts: Toyota since FY2021, Sony, Petrobras): only `us-gaap` facts are mapped.
 - Share counts are per company, not per share class: GOOG/GOOGL, BRK-A/BRK-B etc. carry the same count. ADRs may report home-market shares, not ADR units.
 - Yahoo can shift a `period_end` by a few days between fetches, which can leave two near-duplicate periods.
+- **Annual rows < 300 days apart remain** (314 pairs after the 2026-12-14 re-fetch, was 1,082): 59 Yahoo-Yahoo (outside the SEC rules); 202 in 51 companies the SEC no longer returns data for, so their stored rows were not re-read; 41 in reverse mergers kept by the history guard; ~12 in micro-caps with balance-sheet-only years.
+- **Reverse mergers** (two companies' histories under one SEC record: Tilray / Aphria, Riley Permian / Tengasco, Republic / Mesa): the SEC years can mix both companies. The history guard keeps the stored rows of TLRY, REPX, CHRN, BTCY, MODD; Skyline Champion lost its FY Mar-2017 revenue to the Skyline shell year.
+- **A dropped year at a fiscal-year change leaves an 18-21-month step** (Royal Gold Jun-2021 → Dec-2022): year-over-year changes across it span more than a year.
