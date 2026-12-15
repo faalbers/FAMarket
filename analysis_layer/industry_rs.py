@@ -32,6 +32,15 @@ runs reuse the stored map.
     ("sector"). (The old "0.05+ above the SPDR" rule guarded against unrelated
     funds; the holdings test does that now.) ETFs within 0.01 of the best count
     as a tie; the longest price history wins (SOXX over the newer SOXQ).
+  * Theme tier (fix list §35, 2026-12-14), only when the above gives no pick:
+    a fund for neighbouring industries (XRT retail, IYT / XTN transport, REZ
+    residential REITs) never holds 30% of one of them. It qualifies as a
+    "theme" fit with >= 60% of its classified top-10 weight in the industry's
+    sector and >= 10% in the industry, a correlation of 0.70+ AND 0.05+ above
+    the sector SPDR, and a name without "Equal Weight", "AlphaDEX", "Dividend"
+    or "Yield" (style versions of a whole sector — RSPD, FXD, KBWY — move
+    unlike the cap-weighted SPDR and clear the margin without being about the
+    industry). Best correlation wins, ties as above.
 
 Returns come from `adj_close` at three dates read straight from ohlcv.db (the
 analysis window is only 2 years). A return is NULL when either side lacks a
@@ -92,6 +101,13 @@ DAILY_CLIP = 0.25
 MIN_CORR = 0.70
 MIN_HOLDINGS_SHARE = 0.30   # of the classified top-holdings weight in the industry's companies
 MIN_CLASSIFIED = 0.50       # ... and at least this much of the top-holdings weight classified
+# Theme tier (fix list §35), used only when the holdings test gives no pick:
+THEME_MIN_SECTOR_SHARE = 0.60    # of the classified top-holdings weight in the industry's sector
+THEME_MIN_INDUSTRY_SHARE = 0.10  # ... and in the industry itself
+THEME_SPDR_MARGIN = 0.05         # ... and correlating this much above the sector SPDR
+# ... and not a style version of a whole sector (equal-weight, factor-weighted,
+# high-yield): these clear the SPDR margin without being about the industry.
+THEME_EXCLUDE_NAME = r"equal weight|alphadex|dividend|yield"
 TIE = 0.01
 HISTORY_COVERAGE = 0.95
 _NEAR_DAYS = 10            # an end bar may be up to this many calendar days early
@@ -145,21 +161,23 @@ def _name_key(name) -> str:
     return " ".join(w for w in words if w not in _NAME_SUFFIXES)
 
 
-def _holdings_shares(df: pd.DataFrame, etfs: list[str]) -> dict[str, pd.Series]:
-    """{industry: Series(etf -> share of the ETF's CLASSIFIED top-holdings weight in
-    that industry's companies)}.
+def _holdings_shares(df: pd.DataFrame, etfs: list[str],
+                     sector_of: dict[str, str]) -> tuple[dict[str, pd.Series], dict[str, pd.Series]]:
+    """({industry: Series(etf -> share)}, {sector: Series(etf -> share)}): each ETF's
+    share of its CLASSIFIED top-holdings weight in that industry's / sector's companies.
 
     A holding is classified by its ticker when it is in our universe, else by its
     company name (a foreign listing: AEM.TO = Agnico Eagle = AEM; matched only when
-    every company of that name has one industry). An ETF whose classified holdings
-    are under half of its top-holdings weight qualifies nowhere (too little known).
-    ETFs without stored holdings qualify nowhere."""
+    every company of that name has one industry). Its sector is its industry's
+    (`sector_of`). An ETF whose classified holdings are under half of its
+    top-holdings weight qualifies nowhere (too little known). ETFs without stored
+    holdings qualify nowhere."""
     with Database(settings.QUOTES_DB) as db:
         h = fund_holdings.load(db, etfs)
     if h.empty:
         log.warning("Industry benchmarks — no fund holdings stored: every industry falls back "
                     "to its sector SPDR (scripts/fetch_fund_holdings.py, or the next quotes fetch)")
-        return {}
+        return {}, {}
     co = df[df["company_type"].notna() & df["industry"].notna()]
     by_symbol = co.set_index("symbol")["industry"]
     keys = co.assign(key=co["name"].map(_name_key))
@@ -171,10 +189,15 @@ def _holdings_shares(df: pd.DataFrame, etfs: list[str]) -> dict[str, pd.Series]:
     total = h.groupby("symbol")["weight"].sum()
     known = h.dropna(subset=["industry"]).groupby("symbol")["weight"].sum()
     known = known[known >= MIN_CLASSIFIED * total.reindex(known.index)]
-    by = h[h["symbol"].isin(known.index)].dropna(subset=["industry"])
-    by = by.groupby(["industry", "symbol"])["weight"].sum()
-    share = (by / known.reindex(by.index.get_level_values("symbol")).to_numpy()).dropna()
-    return {str(i): s.droplevel("industry") for i, s in share.groupby(level="industry")}
+    kept = h[h["symbol"].isin(known.index)].dropna(subset=["industry"])
+    kept = kept.assign(sector=kept["industry"].map(sector_of))
+
+    def shares_by(level: str) -> dict[str, pd.Series]:
+        by = kept.dropna(subset=[level]).groupby([level, "symbol"])["weight"].sum()
+        share = (by / known.reindex(by.index.get_level_values("symbol")).to_numpy()).dropna()
+        return {str(g): s.droplevel(level) for g, s in share.groupby(level=level)}
+
+    return shares_by("industry"), shares_by("sector")
 
 
 def _sector_of(df: pd.DataFrame) -> dict[str, str]:
@@ -200,10 +223,22 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
     C = r[cand_ok]
     first_trade = {s: pd.Timestamp(first_date_by[s]) for s in cand_ok
                    if first_date_by.get(s) is not None and pd.notna(first_date_by.get(s))}
-    shares = _holdings_shares(df, cand_ok)
+    sector_of = _sector_of(df)
+    shares, sector_shares = _holdings_shares(df, cand_ok, sector_of)
+    empty = pd.Series(dtype=float)
+    names = (quotes["longName"].reindex(cand_ok) if "longName" in quotes.columns
+             else pd.Series(index=cand_ok, dtype=object))
+    styled = names.fillna("").str.contains(THEME_EXCLUDE_NAME, case=False, regex=True)
+    theme_ok = set(names.index[~styled])
+
+    def pick(cs: pd.Series) -> str:
+        """Best of a correlation series sorted high to low; near-ties go to the
+        longest price history."""
+        tied = cs[cs >= cs.iloc[0] - TIE]
+        return min(tied.index, key=lambda s: (first_trade.get(s, end), -tied[s]))
 
     rows = []
-    for ind, sec in sorted(_sector_of(df).items()):
+    for ind, sec in sorted(sector_of.items()):
         spdr = SECTOR_SPDR.get(sec)
         mem = [m for m in members.get(ind, []) if m in r.columns]
         row = dict(sector=sec, industry=ind, benchmark=spdr, fit="sector",
@@ -223,9 +258,7 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
             cs = C[[c for c in C.columns if c in qualified.index]].corrwith(yard).dropna()
             cs = cs.sort_values(ascending=False)
             if len(cs):
-                # near-ties: the longest price history wins
-                tied = cs[cs >= cs.iloc[0] - TIE]
-                best = min(tied.index, key=lambda s: (first_trade.get(s, end), -tied[s]))
+                best = pick(cs)
                 bc = float(cs[best])
                 rest = cs.drop(best)
                 if len(rest):
@@ -233,10 +266,30 @@ def build_map(df: pd.DataFrame, quotes: pd.DataFrame, first_date_by: dict,
                 if bc >= MIN_CORR:
                     row.update(benchmark=best, fit="industry", benchmark_corr=bc,
                                benchmark_holdings_share=round(float(qualified[best]), 3))
+            if row["fit"] == "sector":
+                # Theme tier (fix list §35): a fund for neighbouring industries (XRT,
+                # IYT, REZ) never holds 30% of one of them. 60%+ in the sector and
+                # 10%+ in the industry, 0.70+ and 0.05+ above the sector SPDR, and
+                # no style version of a whole sector (RSPD, FXD, KBWY) by name.
+                ind_sh = shares.get(ind, empty)
+                sec_sh = sector_shares.get(sec, empty).reindex(ind_sh.index)
+                theme = ind_sh[(ind_sh >= THEME_MIN_INDUSTRY_SHARE)
+                               & (sec_sh >= THEME_MIN_SECTOR_SHARE)]
+                floor = max(MIN_CORR, (sc + THEME_SPDR_MARGIN) if pd.notna(sc) else MIN_CORR)
+                ts = C[[c for c in C.columns if c in theme.index and c in theme_ok]].corrwith(yard).dropna()
+                ts = ts[ts >= floor].sort_values(ascending=False)
+                if len(ts):
+                    best = pick(ts)
+                    if row["runner_up"] is None or row["runner_up"] == best:
+                        rest = ts.drop(best)
+                        row["runner_up"], row["runner_up_corr"] = (
+                            (rest.index[0], float(rest.iloc[0])) if len(rest) else (None, np.nan))
+                    row.update(benchmark=best, fit="theme", benchmark_corr=float(ts[best]),
+                               benchmark_holdings_share=round(float(theme[best]), 3))
             forced = settings.INDUSTRY_BENCHMARK_OVERRIDES.get(ind)
             if forced and forced != row["benchmark"]:
                 if forced in r.columns and bool(full.get(forced, False)):
-                    if row["fit"] == "industry":
+                    if row["fit"] in ("industry", "theme"):
                         row["runner_up"], row["runner_up_corr"] = row["benchmark"], row["benchmark_corr"]
                     share = shares.get(ind, pd.Series(dtype=float)).get(forced, np.nan)
                     row.update(benchmark=forced, fit="industry", override=1,

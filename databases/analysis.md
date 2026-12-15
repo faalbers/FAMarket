@@ -14,11 +14,11 @@ Join key: `symbol` (see `symbols.md` for shared conventions). Snapshot (2026-11-
 
 The ETF each industry's relative strength is measured against (see 11, `rs_vs_industry_*`). Rebuilt on every full run; subset runs reuse it. Built by `analysis_layer/industry_rs.py`.
 
-- **`sector`, `industry`**, **`benchmark`** (the ETF used), **`fit`** — `industry` (an industry / theme ETF qualified) or `sector` (fallback to the sector SPDR, a weak fit).
+- **`sector`, `industry`**, **`benchmark`** (the ETF used), **`fit`** — `industry` (an ETF passed the holdings test), `theme` (since 2026-12-14: a fund for a group of neighbouring industries, see the theme tier below) or `sector` (fallback to the sector SPDR, a weak fit).
 - **`benchmark_corr`** — daily-return correlation of `benchmark` with the yardstick over 3 years; **`spdr`, `spdr_corr`** — the same for the sector SPDR; **`runner_up`, `runner_up_corr`** — the next-best ETF.
 - **`n_members`, `members`** — the yardstick basket (comma-joined symbols).
 - **`override`** — 1 when `benchmark` was set by hand (`settings.INDUSTRY_BENCHMARK_OVERRIDES`; since 2026-12-06: Banks - Regional → KRE, corr 0.69; the automatic pick, DFNL, is kept as `runner_up`). The override applies only when the ETF has 3 years of prices.
-- **`n_qualified`** — ETFs that passed the holdings test for this industry; **`benchmark_holdings_share`** — the picked ETF's share (0-1) in the industry (NULL for a sector SPDR fallback). Since 2026-12-06.
+- **`n_qualified`** — ETFs that passed the holdings test for this industry (theme funds not counted); **`benchmark_holdings_share`** — the picked ETF's share (0-1) in the industry, for `theme` picks too (NULL for a sector SPDR fallback). Since 2026-12-06.
 - **`previous_benchmark`** — the last build's ETF when it changed, else NULL. **`prices_as_of`**, **`built_at`**.
 - **The rule:**
   - **Yardstick:** equal-weighted daily returns of the industry's 10 largest listed (`peer_universe`) companies of $2B+ with clean prices (`price_issues` NULL), each day capped at ±25%. Fewer than 3: topped up with the next-largest listed ones of $300M+.
@@ -28,12 +28,19 @@ The ETF each industry's relative strength is measured against (see 11, `rs_vs_in
     - Under 50% of the top-10 weight classified: the ETF qualifies nowhere.
     - Why: correlation alone picked unrelated funds that moved alike (Advertising Agencies → XSW software, Real Estate Services → IBUY online retail).
   - **Pick:** highest correlation among qualified ETFs; it needs 0.70+, else the sector SPDR. ETFs within 0.01 of the best tie; the longest price history wins. (The old "0.05+ above the SPDR" rule is gone: the holdings test now does its job.)
+  - **Theme tier** (since 2026-12-14, fix list §35) — only when the pick above gives nothing. A fund built for neighbouring industries (retail, transport, home building) never has 30% of its top 10 in one of them. It is picked as `fit = 'theme'` when:
+    - ≥ 60% of its classified top-10 weight is in the industry's **sector** and ≥ 10% in the **industry**;
+    - it correlates 0.70+ with the yardstick **and** 0.05+ above the sector SPDR;
+    - its name has none of "Equal Weight", "AlphaDEX", "Dividend", "Yield" — style versions of a whole sector (RSPD, FXD, KBWY, RIET) move unlike the cap-weighted SPDR, so they clear the margin without being about the industry.
+    - Highest correlation wins, ties as above. A hand override still beats it.
+    - 2026-12-14 test build: 12 industries, e.g. Specialty / Apparel Retail → XRT, Trucking → XTN, Integrated Freight & Logistics → IYT, REIT - Residential → REZ, Lodging → PEJ.
   - **Known limits:**
     - Only Yahoo's top 10 holdings; an equal-weight fund's top 10 are ~12% of it (KRE).
     - Correlation favours funds holding the yardstick's large caps: Banks - Regional picked DFNL (an active financials fund, 31% regional banks), not KRE / IAT (100%); Yahoo has no active / passive flag. Fixed by hand with an override (KRE).
     - A sector SPDR can qualify as an industry fund (XLU for Utilities - Regulated Electric, 84%); it is then marked `industry`.
     - Holdings arrive with the quotes fetch: ETFs without stored holdings qualify nowhere.
-  - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`. 2026-12-06 test build with the holdings test: 57 `industry`, 89 `sector`.
+    - Theme tier: in an equal-weight fund one holding is ~10% of the top 10, so a single company can carry the 10% industry share (Leisure → IBUY, an online-retail fund, through Peloton alone; 2026-12-14). The name guard catches only funds that say what they are.
+  - 2026-11-21: 146 industries, 95 `industry`, 51 `sector`. 2026-12-06 test build with the holdings test: 57 `industry`, 89 `sector`. 2026-12-14 test build with the theme tier: 57 `industry`, 12 `theme`, 77 `sector`.
 
 ## Table `analysis` — one row per symbol
 
@@ -222,7 +229,7 @@ Since 2026-11-15 every metric except the two `_ttm` ones is on **regular** payme
   - The absolute rules' fade-out reach is also measured on the reference rows.
 - **`rs_rank`** (0-99) — IBD-style relative strength. `rs_raw` = 0.4·r(Q1) + 0.2·r(Q2) + 0.2·r(Q3) + 0.2·r(Q4), where r = price ratio over each of the last four 63-trading-day quarters (newest first). Percentile **within the ranking pool**, against its reference rows (pools with < 30 reference values ranked across all). Needs 252+ days of history.
 - **`rs_vs_industry_1y`, `rs_vs_industry_3y`** (since 2026-11-21, companies only) — total return (`adj_close`) minus the industry benchmark ETF's (`industry_benchmark` table) over 1 / 3 years, in percentage points (not annualised). Above 0 = beat its own industry.
-  - **`industry_etf`**, **`industry_etf_fit`** — the ETF used and its fit (`industry` / `sector`, see the table).
+  - **`industry_etf`**, **`industry_etf_fit`** — the ETF used and its fit (`industry` / `theme` / `sector`, see the table).
   - End bars: the last bar up to 10 days before each date, skipping `bad_print` / `stale` bars. Read straight from ohlcv.db (the analysis window is 2 years).
   - NULL when either side has no bar near both dates, a `level_shift` / `bad_adj` flag touches the period or the row's `price_issues`, or the total / price return ratio is below 0.98 or above a 15%-a-year yield (a broken adjusted close).
   - Not part of any score. Residual (beta-adjusted) momentum is not built.

@@ -2235,10 +2235,14 @@ PARAM_HINTS.update({
         "unit": "",
         "what_it_is": "industry = an industry or theme ETF holds the industry (30%+ of its "
                       "top holdings) and follows it well (correlation 0.70+), or was set by "
-                      "hand (Banks - Regional: KRE). sector = none did, so the sector SPDR "
-                      "is used (a weak fit).",
+                      "hand (Banks - Regional: KRE). theme = no such ETF, but a fund for a "
+                      "group of neighbouring industries does (60%+ of its top holdings in "
+                      "the sector, 10%+ in the industry, correlation 0.70+ and clearly "
+                      "above the sector SPDR; e.g. XRT for retailers, XTN for trucking). "
+                      "sector = neither, so the sector SPDR is used (a weak fit).",
         "how_to_use": [
-            "Filter = industry for the cleanest RS vs industry readings.",
+            "Filter = industry for the cleanest RS vs industry readings; theme is "
+            "close behind (the yardstick spans neighbouring industries).",
         ],
         "vs_peers": "No — a label.",
     },
