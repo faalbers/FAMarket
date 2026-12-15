@@ -33,6 +33,11 @@ CLASSIFICATION (verified against live AAPL data; tightened 2026-11-11, fix list 
          results, 8-K recast, proxy table), or from an annual report at another
          month-end (a year-end change: Goldman Nov -> Dec 2008) — accepted only
          >= 300 days from every accepted year (`_fiscal_year_ends`).
+    At a fiscal-year change two tier-1 years can sit months apart (Royal Gold FY
+    June-2021 beside calendar 2021): one is kept per ~12 months, ranked by revenue,
+    then "the filing's own year, not a comparative", then support
+    (`_resolve_regular_years`, fix list §34, 2026-12-14). SEC years < 300 days from
+    a Yahoo year are dropped at the write (`_drop_near_yahoo_years`).
     Quarterly reports (10-Q) never supply a year. TTM and misdated spans fail
     both tiers. Revised 2026-11-11 after the full re-fetch: annual-report-only
     lost Canadian National (6-K only), Disney/P&G recast years and Goldman's
@@ -406,6 +411,25 @@ _REVENUE_BRIDGE_TAGS = [
 # the gap: the tag can agree at its ends yet carry a mis-scaled quarter in between
 # (HOG Q4 2011 1.0M beside 1.2-1.7B quarters).
 _BRIDGE_MAX_JUMP = 3.0
+# Older-side fill (fix list §33, 2026-12-14): a tag that was the total early and a
+# sub-line later disagrees on the NEWER side of the gap by construction (Herc's
+# contract revenue: 1.75B = the total in FY2017, 0.27B of 2.07B in FY2021, so its
+# FY2018-20 1.98 / 2.00 / 1.78B were lost). It may fill when it agrees on the older
+# side, sits BELOW the kept revenue (> 25% under) at the newer side — a sub-line,
+# not a bigger pre-separation company (Crane's 3.3B 2018-20 beside Crane NXT's
+# 1.3B, which the both-sides rule keeps out) — and the tag's own values run from
+# the older side into the gap with no step above this factor: the fill stops at
+# the year the tag changed meaning.
+_BRIDGE_OLDER_SIDE_MAX_STEP = 1.5
+
+
+def _unbroken_run(seq: list[tuple[str, float]], start: str, end: str) -> bool:
+    """True when the tag's own same-freq values from `start` to `end` (inclusive,
+    in date order) never step by more than `_BRIDGE_OLDER_SIDE_MAX_STEP`."""
+    run = [v for e, v in seq if start <= e <= end]
+    return len(run) >= 2 and all(
+        1 / _BRIDGE_OLDER_SIDE_MAX_STEP <= b / a <= _BRIDGE_OLDER_SIDE_MAX_STEP
+        for a, b in zip(run, run[1:]))
 
 
 def _bridge_revenue(
@@ -417,7 +441,9 @@ def _bridge_revenue(
 ) -> dict[tuple[str, str], tuple[float, str, str]]:
     """`chosen` plus gap periods filled by a tag that agrees with the kept revenue
     within `_REFERENCE_MAX_OFF` in the nearest same-freq period before AND after the
-    gap where both have a value. References: the original `chosen` values, and for
+    gap where both have a value — or, failing the newer side, only the older one when
+    the tag is > 25% BELOW the kept revenue at the newer side and runs into the gap
+    unbroken (`_unbroken_run`, §33). References: the original `chosen` values, and for
     annual periods without one, Yahoo's revenue (DTE's regulated-revenue tag matches
     Yahoo's FY2022 19.228B exactly; its old `Revenues` tag stopped in 2017)."""
     out = dict(chosen)
@@ -436,21 +462,30 @@ def _bridge_revenue(
             shared = sorted(refs)
             ok = {end for end in shared
                   if 1 / _REFERENCE_MAX_OFF <= pts[(end, freq)][0] / refs[end] <= _REFERENCE_MAX_OFF}
+            seq = sorted((e, v) for (e, f), (v, *_) in pts.items() if f == freq and v and v > 0)
             # a gap is a MONTH with no value yet: rows are merged by month-end later,
             # so a fill dated 03-31 beside a kept 03-27 would overwrite it (HOG
             # 2011 quarters: a 10-K table in thousands tagged as dollars)
             held = {(_month_end_str(e) or e) for (e, ff) in out if ff == freq}
             for (end, f), (val, filed, _) in pts.items():
-                if f != freq or (_month_end_str(end) or end) in held or not val or val <= 0:
+                me = _month_end_str(end) or end
+                if f != freq or me in held or not val or val <= 0:
                     continue
                 before = [e for e in shared if e < end]
                 after = [e for e in shared if e > end]
-                if not (before and after and before[-1] in ok and after[0] in ok):
+                if not (before and before[-1] in ok):
                     continue
-                lo, hi = sorted((refs[before[-1]], refs[after[0]]))
+                if after and after[0] in ok:  # agrees on both sides (§26)
+                    lo, hi = sorted((refs[before[-1]], refs[after[0]]))
+                elif (after  # older side only (§33): a sub-line on the newer side
+                      and pts[(after[0], freq)][0] / refs[after[0]] < 1 / _REFERENCE_MAX_OFF
+                      and _unbroken_run(seq, before[-1], end)):
+                    lo = hi = refs[before[-1]]
+                else:
+                    continue
                 if lo / _BRIDGE_MAX_JUMP <= val <= hi * _BRIDGE_MAX_JUMP:
                     out[(end, f)] = (val, filed, tag)
-                    held.add(_month_end_str(end) or end)
+                    held.add(me)
     return out
 
 
@@ -617,11 +652,76 @@ def _fye_months(facts: dict) -> set[int]:
     return months
 
 
+_REVENUE_TAGS = frozenset(FLOW_CONCEPTS["total_revenue"] + _REVENUE_BRIDGE_TAGS)
+
+
+def _resolve_regular_years(facts: dict, regular: set[str]) -> set[str]:
+    """The regular year ends that survive a fiscal-year change (fix list §34,
+    2026-12-14): one year per ~12 months.
+
+    At a change both calendars' annual reports are "regular", so two years can sit
+    months apart: Royal Gold FY June-2021 beside calendar 2021 (a comparative in
+    its 2022 10-K), L3Harris June-2019 beside calendar 2019, RBC Bearings' 10-K/A
+    re-dating each year from 03-31 to 04-30. Ends are grouped by month-end; two
+    groups < `_MIN_YEAR_GAP_DAYS` apart conflict, and the higher-ranked one wins:
+      1. has a ~1-year revenue fact (Mirion's December rows are the pre-merger
+         SPAC shell: net income only);
+      2. is a filing's OWN fiscal year — the latest ~1-year end of an annual
+         report — rather than a comparative only (drops Royal Gold Dec-2021,
+         L3Harris Dec-2019);
+      3. more annual reports carry it (drops RBC's April re-dating);
+      4. more facts; then the newer end.
+    """
+    if len(regular) < 2:
+        return regular
+    groups: dict[date, set[str]] = {}
+    for e in regular:
+        d = _to_date(e)
+        if d is not None:
+            groups.setdefault(_month_end(d), set()).add(e)
+    if len(groups) < 2:
+        return regular
+    has_rev: set[date] = set()
+    own: set[date] = set()
+    accns: dict[date, set[str]] = {}
+    npts: dict[date, int] = {}
+    latest: dict[str, str] = {}  # annual-report accn -> its latest ~1-year end
+    for col, tags in FLOW_CONCEPTS.items():
+        for tag in tags + (_REVENUE_BRIDGE_TAGS if col == "total_revenue" else []):
+            for pts in facts.get(tag, {}).get("units", {}).values():
+                for pt in pts:
+                    if _flow_freq(pt.get("start"), pt.get("end")) != "annual":
+                        continue
+                    form, accn = pt.get("form"), pt.get("accn") or ""
+                    if _is_annual_form(form) and pt["end"] > latest.get(accn, ""):
+                        latest[accn] = pt["end"]
+                    d = _to_date(pt["end"])
+                    if d is None or (g := _month_end(d)) not in groups or not _full_year_source(form):
+                        continue
+                    npts[g] = npts.get(g, 0) + 1
+                    if tag in _REVENUE_TAGS:
+                        has_rev.add(g)
+                    if _is_annual_form(form):
+                        accns.setdefault(g, set()).add(accn)
+    for end in latest.values():
+        d = _to_date(end)
+        if d is not None and _month_end(d) in groups:
+            own.add(_month_end(d))
+    ranked = sorted(groups, key=lambda g: (g in has_rev, g in own, len(accns.get(g, ())),
+                                           npts.get(g, 0), g), reverse=True)
+    kept: list[date] = []
+    for g in ranked:
+        if all(abs((g - k).days) >= _MIN_YEAR_GAP_DAYS for k in kept):
+            kept.append(g)
+    return set().union(*(groups[g] for g in kept))
+
+
 def _fiscal_year_ends(facts: dict, fye_months: set[int]) -> set[str]:
     """Raw end dates of every accepted full-year flow, in two tiers.
 
     1. **Regular:** a ~1-year fact from an annual report ending in a fiscal-year-
-       end month — always accepted.
+       end month. Accepted, except at a fiscal-year change where two such years
+       sit < `_MIN_YEAR_GAP_DAYS` apart: one is kept (`_resolve_regular_years`).
     2. **Fill-in:** a ~1-year fact from another non-quarterly filing in a fiscal-
        year-end month (a 6-K results release, an 8-K recast, a proxy table), or
        from an annual report at another month-end (a company that changed its
@@ -644,14 +744,15 @@ def _fiscal_year_ends(facts: dict, fye_months: set[int]) -> set[str]:
             regular.add(pt["end"])
         elif in_fye_month or _is_annual_form(form):
             fill_in.add(pt["end"])
-    accepted = [d for e in regular if (d := _to_date(e))]
+    resolved = _resolve_regular_years(facts, regular)
+    accepted = [d for e in resolved if (d := _to_date(e))]
     kept: set[str] = set()
     for e in sorted(fill_in - regular):
         d = _to_date(e)
         if d is not None and all(abs((d - a).days) >= _MIN_YEAR_GAP_DAYS for a in accepted):
             kept.add(e)
             accepted.append(d)
-    return regular | kept
+    return resolved | kept
 
 
 def extract_financials(symbol: str, facts: dict,
@@ -669,6 +770,17 @@ def extract_financials(symbol: str, facts: dict,
     """
     fye_months = _fye_months(facts)
     fye = _fiscal_year_ends(facts, fye_months)
+    year_dates = sorted({_month_end(d) for e in fye if (d := _to_date(e))})
+    year_me = set(year_dates)
+
+    def _off_year_instant(d: date) -> str | None:
+        """An annual-report instant in a fiscal-year-end month but on no accepted
+        year (§34): `annual` when >= `_MIN_YEAR_GAP_DAYS` from every year, else
+        dropped — not a quarterly row: as the later filing it would overwrite the
+        10-Q's value for that date (test 2026-12-14: 58 quarterly equity values
+        replaced, e.g. a reverse-merger shell's equity statement)."""
+        near = min((abs((d - y).days) for y in year_dates), default=None)
+        return "annual" if near is None or near >= _MIN_YEAR_GAP_DAYS else None
 
     def _flow_freq_checked(pt: dict) -> str | None:
         freq = _flow_freq(pt.get("start"), pt.get("end"))
@@ -688,10 +800,14 @@ def extract_financials(symbol: str, facts: dict,
             return "annual"
         # A fiscal-year end the flows didn't capture: an annual report's balance
         # sheet in a fiscal-year-end month. (Not every 10-K instant: a cover-page
-        # share count dated weeks after year-end must not become a "year".)
+        # share count dated weeks after year-end must not become a "year".) Not
+        # within `_MIN_YEAR_GAP_DAYS` of an accepted year in another month (§34).
         d = _to_date(end)
-        if _is_annual_form(pt.get("form")) and d and _month_end(d).month in fye_months:
-            return "annual"
+        if d is None:
+            return "quarterly"
+        me = _month_end(d)
+        if _is_annual_form(pt.get("form")) and me.month in fye_months:
+            return "annual" if me in year_me else _off_year_instant(d)
         return "quarterly"
 
     # column -> {(period_end, freq): (value, first_filed, tag)}
@@ -1043,7 +1159,9 @@ class EDGARFinancials(BaseFetcher):
         yf_rows = self._yf_rows(db, syms)
         fin_rows = self._seam_check(fin_rows, yf_rows)
         fin_rows, owned = self._split_yf_owned(fin_rows, yf_rows)
+        fin_rows = self._drop_near_yahoo_years(fin_rows, yf_rows)
         fin_rows = fin_rows.drop(columns=["_rev_tag", "_rev_first", "_currency"], errors="ignore")
+        self._log_lost_revenue_years(db, fin_rows, yf_rows)
         self._delete_edgar_rows(db, syms)
         if not fin_rows.empty:
             super()._write(db, fin_rows)
@@ -1141,8 +1259,9 @@ class EDGARFinancials(BaseFetcher):
     _SEAM_ASSETS_RATIO = 1.5
 
     def _yf_rows(self, db: "Database", syms: list[str]) -> pd.DataFrame:
-        """Stored non-EDGAR rows for `syms` (keys + the two seam-test columns)."""
-        cols = ["symbol", "period_end", "freq", "total_revenue", "total_assets"]
+        """Stored non-EDGAR rows for `syms`: keys, the two seam-test columns, and net
+        income (`_drop_near_yahoo_years` needs a Yahoo year with real figures)."""
+        cols = ["symbol", "period_end", "freq", "total_revenue", "total_assets", "net_income"]
         if not db.table_exists(self.table):
             return pd.DataFrame(columns=cols)
         existing = set(db.columns(self.table))
@@ -1248,6 +1367,64 @@ class EDGARFinancials(BaseFetcher):
                 len(kept), len(matched),
             )
         return kept, matched
+
+    @staticmethod
+    def _annual_dates(df: pd.DataFrame, cols: tuple[str, ...]) -> dict[str, pd.DatetimeIndex]:
+        """{symbol: period_end dates of its annual rows with any of `cols` filled}."""
+        present = [c for c in cols if c in df.columns]
+        if df.empty or not present:
+            return {}
+        a = df[(df["freq"] == "annual") & df[present].notna().any(axis=1)]
+        return {s: pd.DatetimeIndex(pd.to_datetime(g["period_end"]))
+                for s, g in a.groupby("symbol")}
+
+    def _drop_near_yahoo_years(self, rows: pd.DataFrame, yf_rows: pd.DataFrame) -> pd.DataFrame:
+        """Drop SEC annual rows < `_MIN_YEAR_GAP_DAYS` from a Yahoo annual row with
+        revenue or net income (fix list §34): the same 12 months under another date
+        (a fiscal-year change), or a merger partner's year (Republic Airways' SEC
+        FY Sep-2023 is Mesa's, beside Yahoo's calendar 2023). Yahoo stays primary."""
+        ydates = self._annual_dates(yf_rows, ("total_revenue", "net_income"))
+        if rows.empty or not ydates:
+            return rows
+        ann = rows[rows["freq"] == "annual"]
+        drop = []
+        for idx, sym, pe in zip(ann.index, ann["symbol"], ann["period_end"]):
+            yd = ydates.get(sym)
+            if yd is not None and ((yd - pd.Timestamp(pe)).days.to_series().abs()
+                                   < _MIN_YEAR_GAP_DAYS).any():
+                drop.append(idx)
+        if drop:
+            self.log.info("EDGAR — dropped %d SEC years overlapping a Yahoo year (%d companies)",
+                          len(drop), rows.loc[drop, "symbol"].nunique())
+        return rows.drop(index=drop)
+
+    def _log_lost_revenue_years(self, db: "Database", rows: pd.DataFrame,
+                                yf_rows: pd.DataFrame) -> None:
+        """Log the companies whose stored SEC revenue years the new fetch leaves
+        without revenue, with no new or Yahoo revenue year within
+        `_MIN_YEAR_GAP_DAYS` (fix list §33: Herc's FY2018-20 went silently). Log
+        only — a stored value is not kept: earlier fixes blank bad revenue on purpose."""
+        if rows.empty or not db.table_exists(self.table) or "source" not in db.columns(self.table):
+            return
+        syms = rows["symbol"].unique().tolist()
+        stored = db.query(
+            f'SELECT symbol, period_end FROM "{self.table}" WHERE source = \'edgar\' '
+            "AND freq = 'annual' AND total_revenue IS NOT NULL "
+            f"AND symbol IN ({', '.join('?' for _ in syms)})", syms)
+        new = self._annual_dates(rows, ("total_revenue",))
+        for s, d in self._annual_dates(yf_rows, ("total_revenue",)).items():
+            new[s] = new[s].append(d) if s in new else d
+        lost: dict[str, int] = {}
+        for sym, pe in zip(stored["symbol"], stored["period_end"]):
+            have = new.get(sym)
+            if have is None or not ((have - pd.Timestamp(pe)).days.to_series().abs()
+                                    < _MIN_YEAR_GAP_DAYS).any():
+                lost[sym] = lost.get(sym, 0) + 1
+        if lost:
+            top = sorted(lost.items(), key=lambda kv: -kv[1])[:20]
+            self.log.warning(
+                "EDGAR — %d companies lose stored SEC revenue years with no replacement: %s%s",
+                len(lost), ", ".join(f"{s} ({n})" for s, n in top), " …" if len(lost) > 20 else "")
 
     def _fill_yahoo_per_share(self, db: "Database", owned: pd.DataFrame) -> int:
         """Fill EMPTY EPS / average-share cells of Yahoo-owned periods from the SEC
