@@ -24,7 +24,7 @@ Only `stock`, `adr` and REIT-type stocks have rows. No funds, ETFs or preferreds
 - New fetches update existing periods and add new ones, so periods that age out of Yahoo's window stay stored.
 - **When a company is fetched:** due once its next statement can exist (last quarter-end + 91 + `FINANCIALS_REPORT_LAG_DAYS` days) **or** — since 2026-11-12 — as soon as its earnings history (`signals.earnings_surprise`) shows a reported quarter newer than the newest stored one. 462 of 4,657 companies were a quarter behind that day.
   - Since 2026-12-05 only Yahoo's own rows count for the Yahoo fetch: EDGAR's newer quarters had made 3,543 companies look current, so their Yahoo statements went unfetched from June to December.
-  - Also due: a real split after the last fetch (`staleness.split_since_fetch`).
+  - Also due: a real split after the last fetch, including the split part of a split + spin-off (`staleness.split_since_fetch`).
 - **A line Yahoo leaves out keeps its stored value** (since 2026-12-06, `YFinanceFinancials._keep_stored_values`): a NULL in a Yahoo response never replaces a stored value of a row that is already Yahoo's. Before, the batch upsert wrote it over: Yahoo's share/EPS outage on 2026-12-06 blanked 5,624 diluted counts (refilled from backup). A row the SEC data filled first is still taken over whole by Yahoo.
 - **Leftover periods are skipped** (since 2026-11-11): Yahoo lists its oldest year (and some odd quarters) with no revenue, net income or total assets — only a few minor lines. Those periods are not stored, so the EDGAR backfill can fill them (AAPL FY2021, MSFT FY2021-22 used to be empty).
 

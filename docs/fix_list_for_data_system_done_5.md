@@ -11,7 +11,7 @@ It records what was fixed and how, the test results, what was skipped or deferre
 - **Deferred** — accepted or under study, to be done later.
 - **Skipped** — not done, with the reason.
 
-**State (2026-12-15):** code changed; SEC cover counts filled once; `split_events` rebuilt and the Yahoo restatement rerun (2 rows); checked read-only. Analysis re-run and checked (2026-12-16, see "After the analysis run"). Open items at the end.
+**State (2026-12-16): closed.** Code changed; SEC cover counts filled once; `split_events` rebuilt and the Yahoo restatement rerun (2 rows); checked read-only. Analysis re-run and checked (2026-12-16, see "After the analysis run"). No open items; the reviewer declined the cover-count proposal for now.
 
 ## Round 37 — §36 a reverse split and a spin-off on one day (2026-12-15)
 
@@ -90,8 +90,11 @@ It records what was fixed and how, the test results, what was skipped or deferre
 - The backup is from an older analysis (2026-12-06 data), so differences in other columns (revisions, DD's `eps_yoy_q`) are data refreshes, not this change.
 
 ## Open items
+
+None — part 5 closed by the reviewer (2026-12-16). Notes and decisions:
+
 - **Timing of cover evidence:** `split_events` is rewritten on each OHLCV fetch, the cover counts on each EDGAR fetch (30-day lock). A combined event's first cover count after the date is used from the first OHLCV fetch after the EDGAR fetch that brought it — the same lag as the existing SEC statement evidence.
-- **Proposal, needs a decision — cover counts for plain split-vs-spin-off events too.** It would give evidence to events now on `default`. Measured on the stored data (first version): ~20 kinds flip — mostly right (Simon 2009, Marriott 2009 and Southern Copper 2025-26 stock dividends → `split`; RBKB 1.397 → `split`), some doubtful (CZFS / FNRN / CETXP 1.01-1.05 stock dividends → `spinoff` on flat cover counts; ILLR 2024 a merger → `split`). Not built.
+- **Declined for now (reviewer, 2026-12-16; their findings §3.44, part 5 closed) — cover counts for plain split-vs-spin-off events too.** Most flips are tiny stock dividends that move no share count materially, and some flips would be wrong. The proposal as measured: It would give evidence to events now on `default`. Measured on the stored data (first version): ~20 kinds flip — mostly right (Simon 2009, Marriott 2009 and Southern Copper 2025-26 stock dividends → `split`; RBKB 1.397 → `split`), some doubtful (CZFS / FNRN / CETXP 1.01-1.05 stock dividends → `spinoff` on flat cover counts; ILLR 2024 a merger → `split`). Not built.
 
 ## Known gaps / limitations
 
