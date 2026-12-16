@@ -75,7 +75,7 @@ import pandas as pd
 from ratelimit import limits, sleep_and_retry
 
 from config import secrets, settings
-from data_layer import fetch_status, split_events, staleness
+from data_layer import fetch_status, sec_cover_shares, split_events, staleness
 from data_layer.cleaning_rules import clean_financials, repair_share_scale
 from data_layer.fetchers.base import BaseFetcher
 
@@ -927,6 +927,9 @@ class EDGARFinancials(BaseFetcher):
     def __init__(self, batch_size: int | None = None):
         super().__init__(batch_size)
         self._cik: dict[str, int] | None = None  # symbol -> CIK, lazy-loaded
+        # Cover-page share counts staged by fetch_one, written with the batch
+        # (data_layer/sec_cover_shares.py, fix list §36).
+        self._cover: list[pd.DataFrame] = []
 
     def stale_symbols(self, candidates: list[str], status_db: "Database") -> set[str]:
         return staleness.financials_stale(
@@ -1099,7 +1102,10 @@ class EDGARFinancials(BaseFetcher):
         if resp.status_code == 404:  # filer exists but has no XBRL facts
             return None
         resp.raise_for_status()
-        facts = resp.json().get("facts", {}).get("us-gaap", {})
+        all_facts = resp.json().get("facts", {})
+        # Cover-page share counts ride the same response (fix list §36).
+        self._cover.append(sec_cover_shares.from_facts(symbol, all_facts))
+        facts = all_facts.get("us-gaap", {})
         if not facts:
             return None
         rows = extract_financials(symbol, facts, self._yahoo_revenue(symbol))
@@ -1147,6 +1153,8 @@ class EDGARFinancials(BaseFetcher):
         written onto the Yahoo-owned periods; Yahoo's upsert only touches the
         columns it sends, so nothing overwrites them.
         """
+        cover, self._cover = self._cover, []
+        sec_cover_shares.write(db, cover)
         if rows.empty:
             return
         self._write_regulatory_flag(rows)

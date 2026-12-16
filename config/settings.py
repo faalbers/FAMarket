@@ -745,6 +745,13 @@ INDUSTRY_BENCHMARK_OVERRIDES: dict[str, str] = {"Banks - Regional": "KRE"}
 # yardstick for Hasbro, Mattel or Planet Fitness. Leisure falls back to XLY.
 INDUSTRY_BENCHMARK_EXCLUDE: dict[str, list[str]] = {"Leisure": ["IBUY"]}
 
+# Split events set by hand (data_layer/split_events.py, fix list §36), {"SYMBOL
+# YYYY-MM-DD": split_ratio} — the part of Yahoo's factor that moved the share
+# count: the ratio itself = a real split, 1 = a spin-off only, anything else = a
+# split + spin-off on one day. A FALLBACK for companies with no SEC share counts
+# (non-SEC filers): SEC statement and cover-page counts decide the rest.
+SPLIT_EVENT_OVERRIDES: dict[str, float] = {}
+
 # orphan_score (expansion idea, Topic 1): "neglected firm effect" candidates —
 # growth_score carried through only for under-covered, still-solvent stocks.
 # Only screen_types where BOTH analyst_count and current_ratio are reliably

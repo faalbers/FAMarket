@@ -78,6 +78,14 @@ Only `stock`, `adr` and REIT-type stocks have rows. No funds, ETFs or preferreds
   - Repeats until nothing changes. Yahoo rows are never changed or used as anchors (they are restated for later splits).
   - 2026-11-22: 8,186 cells in 4,210 rows (~870 companies), mostly quarters. EPS values tagged at the wrong scale are not repaired.
 
+## Table `sec_cover_shares` — SEC cover-page share counts (since 2026-12-15)
+
+- One row per (`symbol`, `end`): **`end`** (the date the count is given for, usually weeks after the period end), **`shares`** (common shares outstanding, `dei:EntityCommonStockSharesOutstanding` from the 10-Q / 10-K cover), **`filed`**, **`form`**, **`accn`**. An amendment repeating a count is dropped (first filed kept).
+- Source: the SEC company-facts response the EDGAR fetch already reads (`facts.dei`), so no extra request. Each EDGAR fetch replaces a company's rows (`data_layer/sec_cover_shares.py`).
+- First filled by `scripts/fetch_sec_cover_shares.py` (SEC company-concept API, this field only) for the companies with a non-standard split factor: 22,763 counts for 502 symbols; 104 companies have none.
+- **Used by:** `data_layer/split_events.py` — evidence for a split + spin-off on one day when the statement counts around the event are missing or undecided (Honeywell 2026: 633,653,119 on the Q1 cover, 316,940,010 on Q2). See `ohlcv.md`, table `split_events`.
+- **Known limits:** only non-dimensional facts are in company facts, so a company that tags each share class separately has no rows; the count can be one class only.
+
 ## Conventions
 
 - **Units**: money in the company's **reporting currency** (`quotes.financialCurrency`; usually USD, but not for many foreign filers). EPS in currency per share. Share counts in shares.
@@ -86,7 +94,7 @@ Only `stock`, `adr` and REIT-type stocks have rows. No funds, ETFs or preferreds
 - **Annual and quarterly can share a `period_end`** (the fiscal-year-end quarter). Always filter by `freq` before summing.
 - **`stockholders_equity` is never 0** (since 2026-11-11, both sources): a 0 is a placeholder (partnerships report "partners' capital"; some new listings), so `common_stock_equity` is stored instead when it is non-zero (negative included), else NULL.
 - **Per-share values and share counts: split basis differs by source.**
-  - **EDGAR rows:** first-filed, so each sits on the basis of its own `filed_date`. Multiply by the real splits after `filed_date` for today's basis (NVDA FY2019 0.625B × 4 × 10 = 25.0B) — take them from `ohlcv.db`'s `split_events` with `kind = 'split'`: the raw `ohlcv.splits` column also holds spin-off price factors (BDX 1.272), which never changed the share count.
+  - **EDGAR rows:** first-filed, so each sits on the basis of its own `filed_date`. Multiply by the real splits after `filed_date` for today's basis (NVDA FY2019 0.625B × 4 × 10 = 25.0B) — take them from `ohlcv.db`'s `split_events.split_ratio` (kinds `split` and `split+spinoff`): the raw `ohlcv.splits` column also holds spin-off price factors (BDX 1.272), which never changed the share count, and a split + spin-off on one day as one factor (since 2026-12-15, fix list §36: Honeywell 2026 0.9535 = 1-for-2 × 1.907; the SEC years 2019-21, 700-730M diluted shares, are ~350-365M on today's basis).
   - **Yahoo rows:** on today's basis (NVDA FY2023 ~25.1B) — do not adjust again. Yahoo restates for a split only sometimes (Monster, Amphenol, Mueller still served pre-split rows months later), so since 2026-12-05 our rule does it where Yahoo hasn't (`cleaning_rules.restate_yahoo_splits`, after every Yahoo financials write; stored rows once via `scripts/restate_yahoo_splits.py`, 178 rows in 65 companies):
     - Average counts, balance-sheet counts and each EPS line are placed separately — Yahoo restates them separately.
     - A row's basis is read from its nearest neighbour on a known basis (a row dated after the last split is one); EPS from the count it implies (net income to common / EPS), checked against its own row's count first.
